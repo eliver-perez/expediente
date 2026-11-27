@@ -20,6 +20,8 @@ import tempfile
 import zipfile
 
 from macos_postgresql import build_postgresql
+from postgresql_source import source_archive
+from ubuntu_postgresql import SYSTEM_DEPENDENCIES, build_postgresql as build_ubuntu_postgresql
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.0.0"
@@ -53,7 +55,7 @@ def binary(destination, system, architecture):
          "-o", destination, "./cmd/gestor-documental"], env=environment)
 
 
-def documents(destination):
+def documents(destination, pdf_samples=None):
     guide = (ROOT / "docs/PRODUCCION.md").read_text(encoding="utf-8").replace("../LICENSE_CONTRACT.md", "LICENSE_CONTRACT.md").replace("TRANSICION-PRODUCCION.md", "TRANSICION.md").replace("../packaging/THIRD-PARTY.md", "THIRD-PARTY.md")
     for name in ["LEEME.md", "PRODUCCION.md"]:
         (destination / name).parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +67,7 @@ def documents(destination):
     copy(ROOT / "web/node_modules/@kurkle/color/LICENSE.md", destination / "third-party/frontend/kurkle-color-MIT.txt")
     # A few small fixtures exercise actual PDF and image OCR after native installation.
     for path in (ROOT / "testdata/documents").glob("*.pdf"):
-        copy(path, destination / "pdf" / path.name)
+        copy(path, (pdf_samples or destination / "pdf") / path.name)
     for extension in ["docx", "xlsx", "txt", "csv"]:
         copy(ROOT / "testdata/documents" / ("sample." + extension), destination / "formatos" / ("sample." + extension))
     for name in ["blank-leading.docx", "printer-settings.xlsx"]:
@@ -240,13 +242,16 @@ def ar_member(stream, name, data):
         stream.write(b"\n")
 
 
-def ubuntu(output, work, architecture):
+def ubuntu(output, work, architecture, postgres_source):
     payload, control = work / "root", work / "control"
+    docs = payload / "usr/share/doc/aidex"
+    build_ubuntu_postgresql(postgres_source, payload / "usr/lib/aidex/tools/postgresql", docs, work, architecture)
     binary(payload / "usr/lib/aidex/aidex-server", "linux", architecture)
     run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", payload / "usr/lib/aidex/aidex-folder-picker", "./cmd/aidex-folder-picker"],
         env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH=architecture))
     copy(ROOT / "packaging/ubuntu/aidex-folder-picker.desktop", payload / "usr/share/applications/aidex-folder-picker.desktop")
-    documents(payload / "usr/share/doc/aidex")
+    # The Ubuntu minimal profile can omit /usr/share/doc during installation.
+    documents(docs, payload / "usr/share/aidex/samples")
     for name in ["prepare-offline.sh", "install-offline.sh"]:
         copy(ROOT / "packaging/ubuntu" / name, payload / "usr/share/doc/aidex/offline" / name, 0o755)
     copy(ROOT / "packaging/ubuntu/aidex.service", payload / "usr/lib/systemd/system/aidex.service")
@@ -262,7 +267,7 @@ Priority: optional
 Architecture: {architecture}
 Maintainer: AIDEX
 Installed-Size: {size}
-Depends: adduser, util-linux, systemd, python3, poppler-utils, tesseract-ocr, tesseract-ocr-spa, tesseract-ocr-eng, fonts-dejavu-core
+Depends: adduser, util-linux, systemd, python3, poppler-utils, tesseract-ocr, tesseract-ocr-spa, tesseract-ocr-eng, fonts-dejavu-core, {SYSTEM_DEPENDENCIES}
 Recommends: libreoffice-writer, libreoffice-calc, zenity | kdialog, desktop-file-utils
 Description: AIDEX - Aplicación de Indexación Digital de Expedientes
  Servicio local de biblioteca digital. Datos conservados incluso al desinstalar.
@@ -567,6 +572,8 @@ def main():
     parser.add_argument("--powershell", help="PowerShell parser for Windows scripts (prefers Windows PowerShell 5.1 on Windows)")
     parser.add_argument("--ubuntu-arch", choices=["amd64", "arm64", "all"], default="all",
                         help="Ubuntu architectures to build (default: both)")
+    parser.add_argument("--ubuntu-postgres-source", type=Path,
+                        help="Local copy of the pinned PostgreSQL source archive")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -580,9 +587,11 @@ def main():
                 windows(output, work, args.windows_tools, args.makensis, args.windows_postgres_archive, args.powershell,
                         args.windows_runtime_payload)
             elif target == "ubuntu":
+                archive = source_archive(args.ubuntu_postgres_source, work)
                 architectures = ["amd64", "arm64"] if args.ubuntu_arch == "all" else [args.ubuntu_arch]
                 for architecture in architectures:
-                    ubuntu(output, work / architecture, architecture)
+                    (work / architecture).mkdir()
+                    ubuntu(output, work / architecture, architecture, archive)
             else:
                 macos(output, work, args.macos_postgres_source)
     if targets == ["macos"]:

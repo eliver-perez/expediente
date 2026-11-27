@@ -3,7 +3,7 @@ set -eu
 [ "$(id -u)" -eq 0 ] || { echo 'Ejecuta sudo aidex-admin' >&2; exit 1; }
 . /usr/lib/aidex/profile.sh
 aidex_select_profile
-runuser -u "$ACCOUNT" -- "$BINARY" doctor --config "$CONFIG" --sample-directory /usr/share/doc/aidex/pdf
+runuser -u "$ACCOUNT" -- "$BINARY" doctor --config "$CONFIG" --sample-directory /usr/share/aidex/samples
 if ! runuser -u "$ACCOUNT" -- "$BINARY" bootstrap-ready --config "$CONFIG" >/dev/null 2>&1; then
     runuser -u "$ACCOUNT" -- "$BINARY" bootstrap --config "$CONFIG"
 fi

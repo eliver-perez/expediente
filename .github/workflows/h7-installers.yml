@@ -13,6 +13,10 @@ jobs:
             target: macos
           - os: ubuntu-24.04
             target: ubuntu
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            target: ubuntu
+            arch: arm64
           - os: windows-latest
             target: windows
     runs-on: ${{ matrix.os }}
@@ -33,7 +37,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install poppler tesseract tesseract-lang
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-spa fonts-dejavu-core
+        run: sudo apt-get update && sudo apt-get install -y build-essential bison bzip2 flex libreadline-dev patchelf zlib1g-dev poppler-utils tesseract-ocr tesseract-ocr-spa fonts-dejavu-core
       - run: go test -tags development ./...
       - run: python -m unittest discover -s scripts -p 'test_*.py'
       - if: runner.os == 'Windows'
@@ -42,12 +46,14 @@ jobs:
       - if: runner.os == 'Windows'
         shell: powershell
         run: ./scripts/test_windows_transition.ps1
-      - if: runner.os != 'Windows'
-        run: python3 scripts/build_installers.py --target ${{ matrix.target }}
+      - if: runner.os == 'macOS'
+        run: python3 scripts/build_installers.py --target macos
+      - if: runner.os == 'Linux'
+        run: python3 scripts/build_installers.py --target ubuntu --ubuntu-arch ${{ matrix.arch }}
       - if: runner.os == 'macOS'
         run: python3 scripts/smoke_macos_lifecycle.py dist/aidex-1.0.0/AIDEX-1.0.0-macOS-arm64.pkg
       - if: runner.os == 'Linux'
-        run: dpkg-deb --info dist/aidex-1.0.0/aidex_1.0.0_amd64.deb
+        run: dpkg-deb --info dist/aidex-1.0.0/aidex_1.0.0_${{ matrix.arch }}.deb
       - if: runner.os == 'Windows'
         uses: mamba-org/setup-micromamba@v3
         with:
@@ -65,7 +71,7 @@ jobs:
       # Validation artifacts only; publication and production signing are separate.
       - uses: actions/upload-artifact@v7
         with:
-          name: AIDEX-${{ matrix.target }}
+          name: AIDEX-${{ matrix.target }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
           path: dist/aidex-1.0.0/
           if-no-files-found: error
           retention-days: 14

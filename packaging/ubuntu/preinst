@@ -11,6 +11,21 @@ fi
 if [ -f "$CONFIG" ] && [ ! -f "$DATA/package-version" ]; then
     echo 'Configuración existente sin versión de paquete. Requiere revisión.' >&2; exit 1
 fi
+if [ -f "$CONFIG" ]; then
+    /usr/bin/python3 - "$CONFIG" <<'PY'
+import json, os, sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as config:
+        state = json.load(config)["state_directory"]
+    if not os.path.isabs(state):
+        raise ValueError
+except (OSError, KeyError, TypeError, ValueError):
+    sys.exit("No se pudo verificar el directorio de estado de AIDEX. Se conservan los datos.")
+if any(os.path.lexists(os.path.join(state, name)) for name in ("documental.db", "documental.db-wal", "documental.db-shm")):
+    sys.exit("Estado de base de datos no compatible. Este paquete requiere PostgreSQL. Se conserva la instalación anterior.")
+PY
+fi
 if [ -d /run/systemd/system ]; then
     if systemctl is-active --quiet "$UNIT"; then systemctl stop "$UNIT"; fi
 fi

@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# Let the incoming preinst validate existing data before it stops the unit.
+case "$1" in upgrade|failed-upgrade) exit 0 ;; esac
 . /usr/lib/aidex/profile.sh
 aidex_select_profile
 if [ -d /run/systemd/system ]; then

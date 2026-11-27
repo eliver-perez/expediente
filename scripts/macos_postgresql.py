@@ -1,15 +1,12 @@
 """Build a relocatable Apple Silicon runtime from the pinned upstream release."""
-import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 
-VERSION = "18.7"
-ARCHIVE = f"postgresql-{VERSION}.tar.bz2"
-SOURCE = f"https://ftp.postgresql.org/pub/source/v{VERSION}/{ARCHIVE}"
-SHA256 = "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd"
+from postgresql_source import VERSION, source_archive, source_notice
+
 PREFIX = Path("/aidex-postgresql")
 
 
@@ -56,12 +53,7 @@ def relocate(runtime, binaries):
 
 
 def build_postgresql(archive, runtime, docs, work):
-    if archive is None:
-        archive = work / ARCHIVE
-        run("/usr/bin/curl", "--fail", "--location", "--silent", "--show-error",
-            "--output", archive, SOURCE)
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
-        raise RuntimeError(f"Source archive differs from the pinned PostgreSQL {VERSION} SHA-256")
+    archive = source_archive(archive, work)
     run("/usr/bin/tar", "-xf", archive, "-C", work)
     source = work / f"postgresql-{VERSION}"
     stage = work / "postgresql-stage"
@@ -100,8 +92,5 @@ def build_postgresql(archive, runtime, docs, work):
         if not list(runtime.glob(pattern)):
             raise RuntimeError(f"Incomplete PostgreSQL runtime: missing {pattern}")
     relocate(runtime, binaries)
-    license_dir = docs / "third-party" / "postgresql"
-    license_dir.mkdir(parents=True)
-    shutil.copy2(source / "COPYRIGHT", license_dir / "COPYRIGHT.txt")
-    (license_dir / "source.txt").write_text(f"{SOURCE}\nSHA-256 {SHA256}\n", encoding="utf-8")
+    source_notice(source, docs / "third-party" / "postgresql")
     print(f"PostgreSQL {VERSION} arm64 packaged with system dependencies only")

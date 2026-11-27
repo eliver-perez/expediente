@@ -17,9 +17,9 @@ case "$ANSWER" in
 esac
 systemctl stop "$UNIT"
 if [ -f "$CONFIG" ]; then
-    "$BINARY" check-state --config "$CONFIG"
+    runuser -u "$ACCOUNT" -- "$BINARY" check-state --config "$CONFIG"
     if [ "$ERASE" = yes ]; then
-        "$BINARY" erase-internal-data --config "$CONFIG" --confirm-erase-internal-data
+        runuser -u "$ACCOUNT" -- "$BINARY" erase-internal-data --config "$CONFIG" --confirm-erase-internal-data
         # Ubuntu stores these package-owned markers next to state, while the
         # configuration is in /etc. Leave all other files and directories intact.
         rm -f "$DATA/service-enabled" "$DATA/package-version"
