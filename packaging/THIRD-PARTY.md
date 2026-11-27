@@ -9,7 +9,9 @@ las licencias de estas dependencias.
 - macOS: Poppler/Tesseract/tesseract-lang instalados por Homebrew; este paquete no los redistribuye.
 - macOS ARM64: PostgreSQL 18.7 privado, compilado desde la fuente oficial.
   El paquete incluye la licencia y el enlace y SHA-256 de la fuente en `third-party/postgresql/`.
-- Ubuntu: dependencias suministradas por los repositorios Ubuntu 24.04, avisos en /usr/share/doc de cada paquete.
+- Ubuntu amd64 y arm64: PostgreSQL 18.7 privado con `unaccent`, compilado desde la misma
+  fuente oficial. Licencia y origen en `/usr/share/doc/aidex/third-party/postgresql/`.
+  Las bibliotecas del sistema y las herramientas PDF/OCR provienen de Ubuntu 24.04.
 - Windows: compilaciones conda-forge. `windows-ocr.lock.json` identifica URL, versión, build, licencia y SHA256
   del paquete original. `docs/third-party/` conserva avisos, recetas de construcción y parches de sus proveedores.
   Se distribuyen DLL, cuatro ejecutables PDF/OCR, datos de Poppler, fuentes e idiomas spa/eng/osd seleccionados.
