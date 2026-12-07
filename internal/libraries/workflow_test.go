@@ -24,9 +24,14 @@ type workflowFixture struct {
 
 func workflowSetup(t *testing.T, review bool) workflowFixture {
 	t.Helper()
+	return workflowSetupForMode(t, review, "hybrid")
+}
+
+func workflowSetupForMode(t *testing.T, review bool, mode string) workflowFixture {
+	t.Helper()
 	ctx := context.Background()
 	s, author, directory := fixture(t)
-	library := managedLibrary(t, s, author, "hybrid")
+	library := managedLibrary(t, s, author, mode)
 	destination := filepath.Join(directory, "definitivos")
 	requireNoError(t, os.MkdirAll(destination, 0700))
 	plan, err := s.PlanStorageRoot(ctx, author, library, destination, "managed", domain.RequestMetadata{})
@@ -55,8 +60,9 @@ func workflowSetup(t *testing.T, review bool) workflowFixture {
 func updateWorkflowSettings(t *testing.T, s *Service, p domain.Principal, library string, settings Settings) {
 	t.Helper()
 	var revision int64
-	requireNoError(t, s.Database.Reader.QueryRow("SELECT revision FROM libraries WHERE id=?", library).Scan(&revision))
-	requireNoError(t, s.UpdateConfiguration(context.Background(), p, library, "Organización", "spa", "hybrid", &settings, revision, domain.RequestMetadata{}))
+	var mode string
+	requireNoError(t, s.Database.Reader.QueryRow("SELECT revision,mode FROM libraries WHERE id=?", library).Scan(&revision, &mode))
+	requireNoError(t, s.UpdateConfiguration(context.Background(), p, library, "Organización", "spa", mode, &settings, revision, domain.RequestMetadata{}))
 }
 func workflowDocumentFor(t *testing.T, f workflowFixture) Document {
 	t.Helper()

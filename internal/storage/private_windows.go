@@ -8,11 +8,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func ProtectPrivatePath(path string, directory bool) error {
+func PrivateSecurityDescriptor(directory bool) (*windows.SECURITY_DESCRIPTOR, error) {
 	token := windows.GetCurrentProcessToken()
 	user, err := token.GetTokenUser()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	inheritance := ""
 	if directory {
@@ -22,11 +22,15 @@ func ProtectPrivatePath(path string, directory bool) error {
 	if buildinfo.ServiceName != "" {
 		serviceSID, _, _, lookupErr := windows.LookupSID("", `NT SERVICE\`+buildinfo.ServiceName)
 		if lookupErr != nil {
-			return fmt.Errorf("resolve installed service account: %w", lookupErr)
+			return nil, fmt.Errorf("resolve installed service account: %w", lookupErr)
 		}
 		serviceAccess = "(A;" + inheritance + ";FA;;;" + serviceSID.String() + ")"
 	}
-	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;" + inheritance + ";FA;;;SY)(A;" + inheritance + ";FA;;;BA)(A;" + inheritance + ";FA;;;" + user.User.Sid.String() + ")" + serviceAccess)
+	return windows.SecurityDescriptorFromString("D:P(A;" + inheritance + ";FA;;;SY)(A;" + inheritance + ";FA;;;BA)(A;" + inheritance + ";FA;;;" + user.User.Sid.String() + ")" + serviceAccess)
+}
+
+func ProtectPrivatePath(path string, directory bool) error {
+	descriptor, err := PrivateSecurityDescriptor(directory)
 	if err != nil {
 		return err
 	}

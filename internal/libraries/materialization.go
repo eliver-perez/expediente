@@ -223,7 +223,8 @@ func (service *Service) beginApproval(ctx context.Context, transaction *sql.Tx, 
 		}
 	}
 	relative := renderNamingSequence(settings, input, document.ID, sequence)
-	partial := filepath.ToSlash(filepath.Join(filepath.Dir(relative), ".aidex-"+operationID+".part"))
+	// The copy records its exclusive name and identity together before writing bytes.
+	partial := ""
 	_, err = transaction.ExecContext(ctx, `INSERT INTO materializations(id,document_id,library_id,physical_file_id,content_version_id,document_revision,target_root_id,root_revision,library_configuration_revision,target_relative_path,target_comparison_key,partial_relative_path,expected_sha256,expected_size_bytes,state,approved_by,decision_kind,review_id,created_at,updated_at)
  SELECT ?,d.id,d.library_id,f.id,v.id,d.revision,?,?,?,?,?,?,v.sha256,v.size_bytes,'planned',?,?,?,?,? FROM documents d JOIN physical_files f ON f.id=d.physical_file_id JOIN content_versions v ON v.id=f.current_content_version_id WHERE d.id=?`, operationID, root.ID, root.Revision, configurationRevision, relative, comparison(filepath.Join(root.Path, filepath.FromSlash(relative)), root.CaseSensitive), partial, principal.User.ID, kind, nullableID(reviewID), now(), now(), document.ID)
 	if err != nil {
@@ -368,129 +369,32 @@ func (service *Service) Materialize(ctx context.Context, job Job) error {
 		return err
 	}
 	defer container.Close()
-	partialName := filepath.Base(operation.Partial)
+	publication := FilePublication{Database: service.Database, Operation: operation.ID, Entry: "materialization", Hash: operation.Hash, Size: operation.Size, PublishedIdentity: operation.Identity}
 	if operation.State == "committed" {
-		return service.cleanupMaterialization(ctx, job, operation, container, filename, partialName)
+		return service.cleanupMaterialization(ctx, job, operation, container, publication)
 	}
-	if err = service.checkMaterializationLease(ctx, service.Database.Reader, job); err != nil {
+	identity, err := publication.Publish(ctx, container, filename, func() (io.ReadCloser, error) {
+		available, err := storage.AvailableBytes(root.Path)
+		if err != nil || available < uint64(operation.Size+(64<<20)) {
+			return nil, scanFailure("STORAGE_SPACE")
+		}
+		return service.openUpload(ctx, operation.FileID)
+	}, func(point string) error {
+		switch point {
+		case "before_copy":
+			return service.materializationState(ctx, job, "copying", "")
+		case "before_publish":
+			if err := service.materializationState(ctx, job, "verified", ""); err != nil {
+				return err
+			}
+		}
+		return service.materializationCheckpoint(point)
+	})
+	if err != nil {
 		return err
 	}
-	partial, partialErr := materializationFile(container, partialName)
-	if partialErr != nil && !os.IsNotExist(partialErr) {
-		return scanFailure("STORAGE_UNAVAILABLE")
-	}
-	final, finalErr := materializationFile(container, filename)
-	if finalErr == nil {
-		defer final.Close()
-		identity, _, err := physicalIdentity(final)
-		if err != nil {
-			if partial != nil {
-				partial.Close()
-			}
-			return err
-		}
-		owned := operation.Identity != "" && operation.Identity == identity
-		if partial != nil {
-			partialInfo, _ := partial.Stat()
-			finalInfo, _ := final.Stat()
-			owned = owned || partialInfo != nil && finalInfo != nil && os.SameFile(partialInfo, finalInfo)
-			partial.Close()
-		}
-		if !owned {
-			return scanFailure("STORAGE_COLLISION")
-		}
-		digest, size, err := hashFile(ctx, final, operation.Size)
-		if err != nil || digest != operation.Hash || size != operation.Size {
-			return scanFailure("STORAGE_INTEGRITY_FAILED")
-		}
-		if err = service.materializationState(ctx, job, "published", identity); err != nil {
-			return err
-		}
-	} else {
-		if !os.IsNotExist(finalErr) {
-			if partial != nil {
-				partial.Close()
-			}
-			return scanFailure("STORAGE_UNAVAILABLE")
-		}
-		if operation.Identity != "" {
-			if partial != nil {
-				partial.Close()
-			}
-			return scanFailure("STORAGE_INTEGRITY_FAILED")
-		}
-		// A partial file is owned by its journal name, but only verified bytes can publish.
-		verified := false
-		if partial != nil {
-			digest, size, hashErr := hashFile(ctx, partial, operation.Size)
-			verified = hashErr == nil && digest == operation.Hash && size == operation.Size
-			partial.Close()
-			if !verified {
-				if err = container.Remove(partialName); err != nil {
-					return scanFailure("STORAGE_UNAVAILABLE")
-				}
-			}
-		}
-		if !verified {
-			available, err := storage.AvailableBytes(root.Path)
-			if err != nil || available < uint64(operation.Size+(64<<20)) {
-				return scanFailure("STORAGE_SPACE")
-			}
-			if err = service.materializationState(ctx, job, "copying", ""); err != nil {
-				return err
-			}
-			source, err := service.openUpload(ctx, operation.FileID)
-			if err != nil {
-				return err
-			}
-			target, err := container.OpenFile(partialName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-			if err != nil {
-				source.Close()
-				return scanFailure("STORAGE_UNAVAILABLE")
-			}
-			digest := sha256.New()
-			size, copyErr := copyDocument(ctx, io.MultiWriter(target, digest), io.LimitReader(source, operation.Size+1))
-			syncErr := target.Sync()
-			closeErr := target.Close()
-			source.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if syncErr != nil || closeErr != nil {
-				return scanFailure("STORAGE_UNAVAILABLE")
-			}
-			if size != operation.Size || fmt.Sprintf("%x", digest.Sum(nil)) != operation.Hash {
-				return scanFailure("STORAGE_INTEGRITY_FAILED")
-			}
-		}
-		if err = service.materializationState(ctx, job, "verified", ""); err != nil {
-			return err
-		}
-		if err = service.materializationCheckpoint("before_publish"); err != nil {
-			return err
-		}
-		// Link is atomic and refuses replacement; unsupported destination filesystems fail closed.
-		if err = container.Link(partialName, filename); err != nil {
-			return scanFailure("STORAGE_PUBLICATION_FAILED")
-		}
-		if err = syncManagedDirectory(container); err != nil {
-			return err
-		}
-		if err = service.materializationCheckpoint("after_publish"); err != nil {
-			return err
-		}
-		final, err = materializationFile(container, filename)
-		if err != nil {
-			return err
-		}
-		identity, _, identityErr := physicalIdentity(final)
-		final.Close()
-		if identityErr != nil {
-			return identityErr
-		}
-		if err = service.materializationState(ctx, job, "published", identity); err != nil {
-			return err
-		}
+	if err = service.materializationState(ctx, job, "published", identity); err != nil {
+		return err
 	}
 	if err = service.materializationCheckpoint("before_commit"); err != nil {
 		return err
@@ -506,9 +410,12 @@ func (service *Service) Materialize(ctx context.Context, job Job) error {
 	if err != nil || digest != operation.Hash || size != operation.Size {
 		return scanFailure("STORAGE_INTEGRITY_FAILED")
 	}
-	identity, _, err := physicalIdentity(published)
+	currentIdentity, _, err := physicalIdentity(published)
 	if err != nil {
 		return err
+	}
+	if currentIdentity != identity {
+		return scanFailure("STORAGE_INTEGRITY_FAILED")
 	}
 	if err = service.commitMaterialization(ctx, job, operation, root, identity); err != nil {
 		return err
@@ -517,7 +424,7 @@ func (service *Service) Materialize(ctx context.Context, job Job) error {
 		return err
 	}
 	operation.Identity = identity
-	return service.cleanupMaterialization(ctx, job, operation, container, filename, partialName)
+	return service.cleanupMaterialization(ctx, job, operation, container, publication)
 }
 func copyDocument(ctx context.Context, target io.Writer, source io.Reader) (int64, error) {
 	buffer := make([]byte, 128<<10)
@@ -614,6 +521,10 @@ func (service *Service) commitMaterialization(ctx context.Context, job Job, oper
 		if _, err := transaction.ExecContext(ctx, "INSERT INTO physical_file_locations VALUES(?,?,?,'managed',?,?,?,?,?,?,?,NULL)", locationID, operation.FileID, operation.LibraryID, root.ID, operation.Relative, path, operation.Comparison, root.Revision, now(), now()); err != nil {
 			return err
 		}
+		// The staged source identity is about to be replaced by the final one.
+		if err := journalUploadRemoval(ctx, transaction, "materialization", operation.DocumentID); err != nil {
+			return err
+		}
 		if _, err := transaction.ExecContext(ctx, "UPDATE physical_files SET primary_location_id=?,os_identity_key=?,availability='available',integrity_status='verified' WHERE id=?", locationID, identity, operation.FileID); err != nil {
 			return err
 		}
@@ -637,7 +548,7 @@ func (service *Service) commitMaterialization(ctx context.Context, job Job, oper
 		return workflowEvent(ctx, transaction, principal, Document{ID: operation.DocumentID, LibraryID: operation.LibraryID, CaseID: caseID}, domain.RequestMetadata{}, "document.approved", map[string]any{"decision_kind": operation.DecisionKind, "operation_id": operation.ID, "content_version_id": operation.VersionID, "configuration_revision": operation.ConfigurationRevision})
 	})
 }
-func (service *Service) cleanupMaterialization(ctx context.Context, job Job, operation Materialization, container *os.Root, filename, partialName string) error {
+func (service *Service) cleanupMaterialization(ctx context.Context, job Job, operation Materialization, container *os.Root, publication FilePublication) error {
 	if err := service.checkMaterializationLease(ctx, service.Database.Reader, job); err != nil {
 		return err
 	}
@@ -658,26 +569,24 @@ func (service *Service) cleanupMaterialization(ctx context.Context, job Job, ope
 	if err != nil || identityErr != nil || digest != operation.Hash || size != operation.Size || identity != operation.Identity {
 		return scanFailure("STORAGE_INTEGRITY_FAILED")
 	}
+	if err = publication.CleanPartial(ctx, container); err != nil {
+		return err
+	}
 	var locator string
 	if err = service.Database.Reader.QueryRowContext(ctx, "SELECT private_temporary_locator FROM upload_items WHERE document_id=?", operation.DocumentID).Scan(&locator); err != nil {
 		return err
 	}
-	if !relativeSafe(locator) || strings.ContainsAny(locator, "/\\") {
-		return scanFailure("STORAGE_PATH_INVALID")
-	}
-	temporary, err := os.OpenRoot(service.Identity.Config.PrivateUploadDirectory())
-	if err != nil {
-		return privateUploadError()
-	}
-	defer temporary.Close()
-	if err = temporary.Remove(locator); err != nil && !os.IsNotExist(err) {
-		return privateUploadError()
-	}
-	if err = container.Remove(partialName); err != nil && !os.IsNotExist(err) {
-		return scanFailure("STORAGE_UNAVAILABLE")
-	}
-	if err = syncManagedDirectory(container); err != nil {
+	if err = service.removePrivateEffect(ctx, "materialization", locator); err != nil {
 		return err
 	}
-	return service.materializationState(ctx, job, "cleaned", identity)
+	return service.Database.Write(ctx, func(tx *sql.Tx) error {
+		if err := service.checkMaterializationLease(ctx, tx, job); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM file_publications WHERE operation_id=? AND entry_key='materialization'", operation.ID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE materializations SET state='cleaned',error_code='',updated_at=? WHERE id=?", now(), operation.ID)
+		return err
+	})
 }

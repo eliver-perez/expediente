@@ -337,7 +337,7 @@ func probeWindowsManagedDirectory(path string, identity windowsAccessIdentity) e
 		directory.Close()
 		return fail("NtCreateFile(open_probe_for_link)", probePath, "metadata_write", windows.FILE_GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.FILE_READ_EA, err)
 	}
-	linkErr := linkWindowsProbe(windows.Handle(linkSource.Fd()), directoryHandle, "published")
+	linkErr := linkWindowsFile(windows.Handle(linkSource.Fd()), directoryHandle, "published")
 	linkSource.Close()
 	if linkErr != nil {
 		directory.Close()
@@ -367,7 +367,7 @@ func probeWindowsManagedDirectory(path string, identity windowsAccessIdentity) e
 
 // Both names are generated/constant single components inside an exclusive probe
 // directory. Relative handles and OPEN_REPARSE_POINT prevent escaping that scope.
-func linkWindowsProbe(file, parent windows.Handle, name string) error {
+func linkWindowsFile(file, parent windows.Handle, name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
 		return windows.ERROR_INVALID_NAME
 	}
@@ -375,7 +375,7 @@ func linkWindowsProbe(file, parent windows.Handle, name string) error {
 		ReplaceIfExists byte
 		RootDirectory   windows.Handle
 		FileNameLength  uint32
-		FileName        [32]uint16
+		FileName        [256]uint16
 	}
 	encoded, err := windows.UTF16FromString(name)
 	if err != nil {

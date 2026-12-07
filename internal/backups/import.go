@@ -113,6 +113,16 @@ func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package
 	if err != nil {
 		return fmt.Errorf("destination administrator unavailable: %w", err)
 	}
+	// Local identities cannot authorize cleanup against the newly imported installation.
+	if _, err = tx.ExecContext(ctx, "DELETE FROM file_publications WHERE entry_key='materialization' OR operation_id=?", op.ID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM private_file_effects WHERE kind <> 'preview'"); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE private_file_effects SET cleanup=true WHERE kind='preview'"); err != nil {
+		return err
+	}
 	// Delete only recoverable data and transient state. Never touch license_*.
 	transient := []string{"sessions", "authentication_attempts", "authentication_throttles", "idempotency_requests", "file_scan_cache", "root_watch_recovery", "preview_cache", "diagnostic_events"}
 	for _, table := range transient {
@@ -421,7 +431,7 @@ func postImport(ctx context.Context, tx *sql.Tx, op *Operation, idx *restoreInde
 			if upload.NewLocator == "" {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE physical_files SET availability='staged' WHERE id=(SELECT physical_file_id FROM documents WHERE id=(SELECT document_id FROM upload_items WHERE id=?)) AND primary_location_id IS NULL", upload.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE physical_files SET os_identity_key=?,availability='staged' WHERE id=(SELECT physical_file_id FROM documents WHERE id=(SELECT document_id FROM upload_items WHERE id=?)) AND primary_location_id IS NULL", upload.Identity, upload.ID); err != nil {
 				return err
 			}
 		}

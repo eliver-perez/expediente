@@ -1,11 +1,10 @@
 package backups
 
 import (
-	"archive/zip"
 	"context"
-	"crypto/sha256"
+
 	"database/sql"
-	"encoding/hex"
+
 	"fmt"
 	"io"
 	"os"
@@ -97,7 +96,7 @@ func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destinati
 		return Operation{}, fmt.Errorf("backup changed since inspection")
 	}
 	if pkg.Manifest.Kind == "full" {
-		if err = s.validateDestination(ctx, destination, pkg); err != nil {
+		if err = s.validateDestination(ctx, destination, pkg, op); err != nil {
 			return Operation{}, err
 		}
 	} else {
@@ -124,6 +123,7 @@ func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destinati
 	}
 	op.Destination = destination
 	op.Mappings = cleanMappings
+	op.Error = ""
 	op.State = "pending_restart"
 	op.Stage = "Programada; reinicia el servicio para aplicarla"
 	op.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -134,7 +134,7 @@ func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destinati
 	return op, nil
 }
 
-func (s *Service) validateDestination(ctx context.Context, destination string, pkg *Package) error {
+func (s *Service) validateDestination(ctx context.Context, destination string, pkg *Package, op Operation) error {
 	if err := safeDirectory(destination); err != nil {
 		return err
 	}
@@ -157,6 +157,17 @@ func (s *Service) validateDestination(ctx context.Context, destination string, p
 	}
 	if err = rows.Err(); err != nil {
 		return err
+	}
+	// A retry may already occupy most of the volume with journaled files.
+	// Keep checking boundaries here and check space at each actual copy.
+	if op.Destination == destination {
+		var started bool
+		if err := s.DB.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM file_publications WHERE operation_id=? AND entry_key LIKE 'files/%')", op.ID).Scan(&started); err != nil {
+			return err
+		}
+		if started {
+			return nil
+		}
 	}
 	var needed uint64
 	for _, entry := range pkg.Manifest.Entries {
@@ -228,8 +239,8 @@ type restoreFile struct {
 	Confirmed                    bool
 }
 type restoreUpload struct {
-	ID, Locator string
-	NewLocator  string
+	ID, Locator          string
+	NewLocator, Identity string
 }
 type restoreIndex struct {
 	roots   map[string]*restoreRoot
@@ -357,7 +368,7 @@ func (s *Service) apply(ctx context.Context, op *Operation) error {
 		return err
 	}
 	if pkg.Manifest.Kind == "full" {
-		if err = s.validateDestination(ctx, op.Destination, pkg); err != nil {
+		if err = s.validateDestination(ctx, op.Destination, pkg, *op); err != nil {
 			return err
 		}
 	}
@@ -384,6 +395,11 @@ func (s *Service) apply(ctx context.Context, op *Operation) error {
 	}
 	op.Stage = "Aplicando datos lógicos"
 	_ = s.writeOperation(*op)
+	if pkg.Manifest.Kind == "full" {
+		if err = s.verifyPreparedFiles(ctx, pkg, &idx); err != nil {
+			return err
+		}
+	}
 	if err = s.importLogical(ctx, op, pkg, &idx); err != nil {
 		return err
 	}
@@ -486,10 +502,7 @@ func (s *Service) prepareFiles(ctx context.Context, op *Operation, pkg *Package,
 			}
 			file.Relative = id + ext
 			file.NewPath = filepath.Join(root.NewPath, file.Relative)
-			if err := publishEntry(pkg.Files[entry.Name], file.NewPath, entry); err != nil {
-				return err
-			}
-			file.Identity, err = libraries.InspectRestoreFile(file.NewPath)
+			file.Identity, err = s.publishEntry(ctx, op.ID, pkg, file.NewPath, entry)
 			if err != nil {
 				return err
 			}
@@ -503,7 +516,8 @@ func (s *Service) prepareFiles(ctx context.Context, op *Operation, pkg *Package,
 			if err := storage.PrepareLocalPrivateDirectory(s.Config.PrivateUploadDirectory()); err != nil {
 				return err
 			}
-			if err := publishEntry(pkg.Files[entry.Name], filepath.Join(s.Config.PrivateUploadDirectory(), upload.NewLocator), entry); err != nil {
+			upload.Identity, err = s.publishEntry(ctx, op.ID, pkg, filepath.Join(s.Config.PrivateUploadDirectory(), upload.NewLocator), entry)
+			if err != nil {
 				return err
 			}
 		}
@@ -511,64 +525,73 @@ func (s *Service) prepareFiles(ctx context.Context, op *Operation, pkg *Package,
 	return nil
 }
 
-func publishEntry(entry *zip.File, target string, expected Entry) error {
+func (s *Service) publishEntry(ctx context.Context, operation string, pkg *Package, target string, expected Entry) (string, error) {
+	entry := pkg.Files[expected.Name]
 	if entry == nil {
-		return fmt.Errorf("missing archive file")
+		return "", fmt.Errorf("missing archive file")
 	}
-	folder, name := filepath.Dir(target), filepath.Base(target)
+	folder := filepath.Dir(target)
 	if err := safeDirectory(folder); err != nil {
-		return err
+		return "", err
 	}
-	container, err := os.OpenRoot(folder)
+	parent, err := os.OpenRoot(folder)
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer container.Close()
-	if info, err := container.Lstat(name); err == nil {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("destination collision")
+	defer parent.Close()
+	publication := libraries.FilePublication{Database: s.DB, Operation: operation, Entry: expected.Name, Hash: expected.SHA256, Size: expected.Size}
+	id, err := publication.Publish(ctx, parent, filepath.Base(target), func() (io.ReadCloser, error) {
+		available, err := storage.AvailableBytes(folder)
+		if err != nil {
+			return nil, err
 		}
-		file, e := container.Open(name)
-		if e != nil {
-			return e
+		size := uint64(expected.Size)
+		if available < size+size/5+(64<<20) {
+			return nil, fmt.Errorf("insufficient space for recovered document")
 		}
-		after, e := file.Stat()
-		if e != nil || !os.SameFile(info, after) {
-			file.Close()
-			return fmt.Errorf("destination changed")
-		}
-		sum := sha256.New()
-		size, e := io.Copy(sum, io.LimitReader(file, expected.Size+1))
-		file.Close()
-		if e != nil || size != expected.Size || hex.EncodeToString(sum.Sum(nil)) != expected.SHA256 {
-			return fmt.Errorf("destination collision")
-		}
-		return nil
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	source, err := entry.Open()
+		return entry.Open()
+	}, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer source.Close()
-	targetFile, err := container.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	hash := sha256.New()
-	size, err := io.Copy(targetFile, io.TeeReader(io.LimitReader(source, expected.Size+1), hash))
-	if syncErr := targetFile.Sync(); err == nil {
-		err = syncErr
-	}
-	if closeErr := targetFile.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil || size != expected.Size || hex.EncodeToString(hash.Sum(nil)) != expected.SHA256 {
-		// Do not unlink: after an interruption the name may have been replaced
-		// by an existing original. An orphan in the isolated restore directory
-		// is safer than removing a file whose identity is no longer ours.
-		return fmt.Errorf("file integrity failure")
+	return id, publication.CleanPartial(ctx, parent)
+}
+
+// The logical recovery point can take time to write. Check the prepared names
+// again immediately before importing, using the archive entries' recorded bytes.
+func (s *Service) verifyPreparedFiles(ctx context.Context, pkg *Package, idx *restoreIndex) error {
+	var uploadRoot string
+	for _, entry := range pkg.Manifest.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var directory, rootID, name, want string
+		switch {
+		case strings.HasPrefix(entry.Name, "files/"):
+			f := idx.files[strings.TrimPrefix(entry.Name, "files/")]
+			r := idx.roots[f.Root]
+			directory, rootID, name, want = r.NewPath, r.Identity, f.Relative, f.Identity
+		case strings.HasPrefix(entry.Name, "uploads/"):
+			u := idx.uploads[strings.TrimPrefix(entry.Name, "uploads/")]
+			directory = s.Config.PrivateUploadDirectory()
+			if uploadRoot == "" {
+				_, id, _, err := libraries.InspectRestoreDirectory(directory)
+				if err != nil {
+					return err
+				}
+				uploadRoot = id
+			}
+			rootID, name, want = uploadRoot, u.NewLocator, u.Identity
+		default:
+			continue
+		}
+		id, err := libraries.VerifyRestoreReference(directory, rootID, name, entry.SHA256, entry.Size)
+		if err != nil {
+			return err
+		}
+		if id != want {
+			return fmt.Errorf("restored file identity changed before import")
+		}
 	}
 	return nil
 }

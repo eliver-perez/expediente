@@ -6,7 +6,6 @@ import (
 	"errors"
 	"gestor-documental/internal/licensing"
 	"os"
-	"strings"
 
 	"gestor-documental/internal/documentformat"
 	"gestor-documental/internal/domain"
@@ -256,15 +255,15 @@ func (service *Service) cleanExpiredUploads(ctx context.Context) error {
 	if err := service.Identity.License.CheckFeatures(ctx, "managed_libraries"); err != nil {
 		return err
 	}
-	rows, err := service.Database.Reader.QueryContext(ctx, "SELECT u.id,u.document_id,u.private_temporary_locator,d.library_id,coalesce(d.case_id,'') FROM upload_items u JOIN documents d ON d.id=u.document_id JOIN physical_files f ON f.id=d.physical_file_id WHERE EXISTS(SELECT 1 FROM libraries b WHERE b.id=d.library_id AND b.disabled_at IS NULL) AND u.retain_until IS NOT NULL AND u.retain_until<=? AND u.status IN ('staged','retained') AND d.approval_status IN ('rejected','cancelled') AND f.primary_location_id IS NULL LIMIT 100", now())
+	rows, err := service.Database.Reader.QueryContext(ctx, "SELECT u.id,u.document_id,d.library_id,coalesce(d.case_id,'') FROM upload_items u JOIN documents d ON d.id=u.document_id JOIN physical_files f ON f.id=d.physical_file_id WHERE EXISTS(SELECT 1 FROM libraries b WHERE b.id=d.library_id AND b.disabled_at IS NULL) AND u.retain_until IS NOT NULL AND u.retain_until<=? AND u.status IN ('staged','retained') AND d.approval_status IN ('rejected','cancelled') AND f.primary_location_id IS NULL LIMIT 100", now())
 	if err != nil {
 		return err
 	}
-	type expired struct{ ID, DocumentID, Locator, LibraryID, CaseID string }
+	type expired struct{ ID, DocumentID, LibraryID, CaseID string }
 	items := []expired{}
 	for rows.Next() {
 		var item expired
-		if err = rows.Scan(&item.ID, &item.DocumentID, &item.Locator, &item.LibraryID, &item.CaseID); err != nil {
+		if err = rows.Scan(&item.ID, &item.DocumentID, &item.LibraryID, &item.CaseID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -276,11 +275,6 @@ func (service *Service) cleanExpiredUploads(ctx context.Context) error {
 		return err
 	}
 	for _, item := range items {
-		if !relativeSafe(item.Locator) || strings.ContainsAny(item.Locator, "/\\") {
-			return privateUploadError()
-		}
-		// Hold the writer while rechecking and unlinking this one owned filename;
-		// submission/cancellation cannot race retention and the operation is idempotent.
 		err = service.Database.Write(ctx, func(transaction *sql.Tx) error {
 			var active int
 			if err := transaction.QueryRowContext(ctx, "SELECT count(*) FROM libraries WHERE id=? AND disabled_at IS NULL", item.LibraryID).Scan(&active); err != nil {
@@ -303,13 +297,8 @@ func (service *Service) cleanExpiredUploads(ctx context.Context) error {
 			if eligible == 0 {
 				return nil
 			}
-			temporary, err := os.OpenRoot(service.Identity.Config.PrivateUploadDirectory())
-			if err != nil {
-				return privateUploadError()
-			}
-			defer temporary.Close()
-			if err = temporary.Remove(item.Locator); err != nil && !os.IsNotExist(err) {
-				return privateUploadError()
+			if err = journalUploadRemoval(ctx, transaction, "upload", item.DocumentID); err != nil {
+				return err
 			}
 			if _, err = transaction.ExecContext(ctx, "UPDATE upload_items SET status='cleaned' WHERE id=?", item.ID); err != nil {
 				return err
@@ -326,5 +315,5 @@ func (service *Service) cleanExpiredUploads(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return service.reconcilePrivateFiles(ctx, "upload")
 }

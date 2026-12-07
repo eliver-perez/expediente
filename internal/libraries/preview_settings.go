@@ -35,7 +35,7 @@ func (service *Service) ConfigurePreviews(ctx context.Context, principal domain.
 	if settings.MaximumCacheMB < 1 || settings.MaximumCacheMB > 20480 || settings.MaximumIdleDays < 1 || settings.MaximumIdleDays > 365 || settings.MaximumSourceMB < 1 || settings.MaximumSourceMB > 512 || (settings.ConverterPath != "" && !filepath.IsAbs(settings.ConverterPath)) {
 		return invalid("Comprueba los límites de caché, antigüedad y tamaño; la ruta del conversor debe ser absoluta.")
 	}
-	return service.Identity.AuthorizedWrite(ctx, principal, "system.configure", func(tx *sql.Tx, current domain.Principal) error {
+	err := service.Identity.AuthorizedWrite(ctx, principal, "system.configure", func(tx *sql.Tx, current domain.Principal) error {
 		result, err := tx.ExecContext(ctx, `UPDATE preview_settings SET enabled=?,maximum_cache_mb=?,maximum_idle_days=?,maximum_source_mb=?,automatic_cleanup=?,converter_path=?,revision=revision+1 WHERE singleton=1 AND revision=?`, settings.Enabled, settings.MaximumCacheMB, settings.MaximumIdleDays, settings.MaximumSourceMB, settings.AutomaticCleanup, settings.ConverterPath, settings.Revision)
 		if err != nil {
 			return err
@@ -49,6 +49,10 @@ func (service *Service) ConfigurePreviews(ctx context.Context, principal domain.
 		}
 		return record(ctx, tx, current, metadata, "system.previews_configured", "", "", map[string]any{"enabled": settings.Enabled, "maximum_cache_mb": settings.MaximumCacheMB, "maximum_idle_days": settings.MaximumIdleDays, "maximum_source_mb": settings.MaximumSourceMB, "automatic_cleanup": settings.AutomaticCleanup})
 	})
+	if err != nil {
+		return err
+	}
+	return service.reconcilePrivateFiles(ctx, "preview")
 }
 func (service *Service) previewDirectory() string {
 	return filepath.Join(service.Identity.Config.StateDirectory, "previews")
@@ -60,15 +64,14 @@ func (service *Service) previewPath(id string) string {
 	return filepath.Join(service.previewDirectory(), id+".preview")
 }
 
-// Only generated IDs address this private directory. No document filename or root
-// path participates in cache deletion. The writer transaction serializes eviction,
-// publication and opening, also across the HTTP and runtime Service instances.
+// Eviction and its cleanup intent commit together. A rolled back transaction
+// leaves the cache entry readable and its bytes intact.
 func (service *Service) deletePreview(ctx context.Context, tx *sql.Tx, id string) error {
-	if filepath.Base(id) != id || id == "" || id == "." || id == ".." {
+	if !singleComponent(id) {
 		return scanFailure("PREVIEW_STORAGE_ERROR")
 	}
-	if err := os.Remove(service.previewPath(id)); err != nil && !os.IsNotExist(err) {
-		return scanFailure("PREVIEW_CACHE_BUSY")
+	if _, err := tx.ExecContext(ctx, "UPDATE private_file_effects SET cleanup=true WHERE kind='preview' AND locator=?", id+".preview"); err != nil {
+		return err
 	}
 	_, err := tx.ExecContext(ctx, "DELETE FROM preview_cache WHERE id=?", id)
 	return err
@@ -125,7 +128,7 @@ func (service *Service) trimPreviews(ctx context.Context, tx *sql.Tx, settings P
 	return nil
 }
 func (service *Service) ClearPreviews(ctx context.Context, principal domain.Principal, metadata domain.RequestMetadata) error {
-	return service.Identity.AuthorizedWrite(ctx, principal, "system.configure", func(tx *sql.Tx, current domain.Principal) error {
+	err := service.Identity.AuthorizedWrite(ctx, principal, "system.configure", func(tx *sql.Tx, current domain.Principal) error {
 		rows, err := tx.QueryContext(ctx, "SELECT id FROM preview_cache")
 		if err != nil {
 			return err
@@ -151,4 +154,8 @@ func (service *Service) ClearPreviews(ctx context.Context, principal domain.Prin
 		}
 		return record(ctx, tx, current, metadata, "system.preview_cache_cleared", "", "", map[string]any{"entries": len(ids)})
 	})
+	if err != nil {
+		return err
+	}
+	return service.reconcilePrivateFiles(ctx, "preview")
 }

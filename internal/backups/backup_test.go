@@ -668,7 +668,15 @@ func TestBasicRestoreMapsAndVerifiesPhysicalReferences(t *testing.T) {
 
 func TestRestoreCollisionLeavesOriginalAndLogicalStateUntouchedUntilRetry(t *testing.T) {
 	source := installation(t, "source")
-	syntheticDocument(t, source)
+	sha256Hex := func(data []byte) string {
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	original, checksum := syntheticDocument(t, source)
+	originalID, err := libraries.InspectRestoreFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dest := installation(t, "target")
 	started, err := source.svc.Start("full", "", source.admin)
 	if err != nil {
@@ -710,6 +718,10 @@ func TestRestoreCollisionLeavesOriginalAndLogicalStateUntouchedUntilRetry(t *tes
 	if err = os.WriteFile(collision, []byte("pre-existing original"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	collisionID, err := libraries.InspectRestoreFile(collision)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var oldUsers int
 	if err = dest.db.Reader.QueryRow("SELECT count(*) FROM users").Scan(&oldUsers); err != nil {
 		t.Fatal(err)
@@ -725,11 +737,23 @@ func TestRestoreCollisionLeavesOriginalAndLogicalStateUntouchedUntilRetry(t *tes
 	if err != nil || string(actual) != "pre-existing original" {
 		t.Fatal("collision overwritten", err)
 	}
+	afterID, err := libraries.InspectRestoreFile(collision)
+	if err != nil || afterID != collisionID {
+		t.Fatal("collision identity changed", err)
+	}
 	var users int
 	if err = dest.db.Reader.QueryRow("SELECT count(*) FROM users").Scan(&users); err != nil || users != oldUsers {
 		t.Fatal("logical state changed before safe publication", err)
 	}
-	if err = os.Remove(collision); err != nil {
+	foreign := collision + ".preserved"
+	if err = os.Rename(collision, foreign); err != nil {
+		t.Fatal(err)
+	}
+	// Fail the logical import at its audit record, after the entry has been published.
+	if _, err = dest.db.Writer.Exec(`CREATE FUNCTION qa_reject_restore() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'synthetic restore rollback'; END $$;
+		CREATE CONSTRAINT TRIGGER qa_reject_restore AFTER INSERT ON audit_events DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW WHEN (NEW.event_type='backup.restore_committed') EXECUTE FUNCTION qa_reject_restore()`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = dest.svc.ScheduleRestore(context.Background(), op.ID, base, dest.admin, dest.identity.License); err != nil {
@@ -739,7 +763,42 @@ func TestRestoreCollisionLeavesOriginalAndLogicalStateUntouchedUntilRetry(t *tes
 		t.Fatal(err)
 	}
 	result, err = dest.svc.Get(op.ID)
-	if err != nil || result.State != "complete" {
+	if err != nil || result.State != "attention" || !strings.Contains(result.Error, "synthetic restore rollback") {
+		t.Fatalf("logical rollback not reported: %+v %v", result, err)
+	}
+	if err = dest.db.Reader.QueryRow("SELECT count(*) FROM users").Scan(&users); err != nil || users != oldUsers {
+		t.Fatal("logical rollback did not preserve users", err)
+	}
+	publishedID, err := libraries.InspectRestoreFile(collision)
+	if err != nil || publishedID == collisionID {
+		t.Fatal("expected distinctly published copy", err)
+	}
+	if actual, err := os.ReadFile(collision); err != nil || sha256Hex(actual) != checksum {
+		t.Fatal("published copy did not survive rollback intact", err)
+	}
+	if _, err = dest.db.Writer.Exec("DROP TRIGGER qa_reject_restore ON audit_events"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = dest.svc.ScheduleRestore(context.Background(), op.ID, base, dest.admin, dest.identity.License); err != nil {
+		t.Fatal(err)
+	}
+	if err = dest.svc.ApplyPending(context.Background(), dest.identity.License); err != nil {
+		t.Fatal(err)
+	}
+	result, err = dest.svc.Get(op.ID)
+	if err != nil || result.State != "complete" || result.Error != "" {
 		t.Fatalf("retry failed: %+v %v", result, err)
 	}
+	for path, want := range map[string]struct{ id, hash string }{
+		original:  {originalID, checksum},
+		collision: {publishedID, checksum},
+		foreign:   {collisionID, sha256Hex([]byte("pre-existing original"))},
+	} {
+		id, err := libraries.InspectRestoreFile(path)
+		data, readErr := os.ReadFile(path)
+		if err != nil || readErr != nil || id != want.id || sha256Hex(data) != want.hash {
+			t.Fatalf("identity or bytes changed at %s: %v %v", path, err, readErr)
+		}
+	}
+
 }

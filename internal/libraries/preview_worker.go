@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"gestor-documental/internal/diagnostics"
@@ -48,6 +48,7 @@ func (runtime *Runtime) previewWorker(ctx context.Context) {
 				}
 				return nil
 			})
+			_ = service.reconcilePrivateFiles(ctx, "preview")
 			lastCleanup = time.Now()
 		}
 		job, settings, err := service.claimPreview(ctx)
@@ -68,6 +69,9 @@ func (runtime *Runtime) previewWorker(ctx context.Context) {
 			retryWorkerWrite(ctx, diagnostics.Context{DocumentID: job.DocumentID, Operation: "preview"}, func(writeContext context.Context) error {
 				return service.Database.Write(writeContext, func(tx *sql.Tx) error {
 					if _, err := tx.ExecContext(writeContext, "UPDATE preview_cache SET status='error',error_code=? WHERE id=? AND status='generating'", code, job.ID); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(writeContext, "UPDATE private_file_effects SET cleanup=true WHERE kind='preview' AND locator=? AND NOT EXISTS (SELECT 1 FROM preview_cache WHERE id=? AND status='ready')", job.ID+".preview", job.ID); err != nil {
 						return err
 					}
 					return diagnostics.RecordTx(writeContext, tx, "preview", code, diagnostics.Context{DocumentID: job.DocumentID, Operation: "preview"})
@@ -114,38 +118,16 @@ func (service *Service) recoverPreviews(ctx context.Context) error {
 		}
 	}
 	// The exclusive application state lock excludes a surviving previous worker.
-	entries, err := os.ReadDir(service.previewWorkDirectory())
-	if err != nil {
+	if err := service.recoverPreviewWork(ctx); err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), "preview-") {
-			if err = os.RemoveAll(filepath.Join(service.previewWorkDirectory(), entry.Name())); err != nil {
-				return err
-			}
-		}
-	}
-	entries, err = os.ReadDir(service.previewDirectory())
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".preview") {
-			continue
-		}
-		var count int
-		id := strings.TrimSuffix(entry.Name(), ".preview")
-		if err = service.Database.Reader.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM preview_cache WHERE id=? AND status='ready')+(SELECT count(*) FROM deletion_cleanup WHERE kind='preview' AND locator=?)", id, entry.Name()).Scan(&count); err != nil {
+	// A name in the private cache alone is insufficient evidence of ownership.
+	err := service.Database.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE private_file_effects SET cleanup=true WHERE kind='preview' AND NOT EXISTS
+		 (SELECT 1 FROM preview_cache p WHERE p.id||'.preview'=locator AND p.status='ready') AND NOT EXISTS (SELECT 1 FROM deletion_cleanup d WHERE d.kind='preview' AND d.locator=private_file_effects.locator AND d.status<>'complete')`); err != nil {
 			return err
 		}
-		if count == 0 {
-			if err = os.Remove(filepath.Join(service.previewDirectory(), entry.Name())); err != nil {
-				return err
-			}
-		}
-	}
-	return service.Database.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "UPDATE preview_cache SET status='error',error_code='PROCESS_RESTARTED' WHERE status='generating'"); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE preview_cache SET status='queued',error_code='' WHERE status='generating'"); err != nil {
 			return err
 		}
 		settings, err := previewSettings(ctx, tx)
@@ -154,6 +136,11 @@ func (service *Service) recoverPreviews(ctx context.Context) error {
 		}
 		return service.trimPreviews(ctx, tx, settings, 0, settings.AutomaticCleanup)
 	})
+	if err != nil {
+		return err
+	}
+	// A substituted file retains its diagnostic and cannot block unrelated jobs.
+	return service.reconcilePrivateFiles(ctx, "preview")
 }
 func (service *Service) generatePreview(ctx context.Context, job previewJob, settings PreviewSettings) error {
 	principal := domain.Principal{User: domain.User{ID: job.RequestedBy}}
@@ -185,7 +172,11 @@ func (service *Service) generatePreview(ctx context.Context, job previewJob, set
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(directory)
+	dirID, err := InspectRestoreFile(directory)
+	if err != nil {
+		return err
+	}
+	defer service.cleanPreviewWork(context.WithoutCancel(ctx), previewWorkspace{name: filepath.Base(directory), directoryID: dirID}, true)
 	if err = storage.ProtectPrivatePath(directory, true); err != nil {
 		return err
 	}
@@ -217,6 +208,10 @@ func (service *Service) generatePreview(ctx context.Context, job previewJob, set
 	source := filepath.Join(directory, "source."+document.Format)
 	snapshot, err := os.OpenFile(source, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
+		return err
+	}
+	if err = service.registerPreviewWork(ctx, directory, dirID, snapshot); err != nil {
+		snapshot.Close()
 		return err
 	}
 	hash := sha256.New()
@@ -256,7 +251,47 @@ func (service *Service) generatePreview(ctx context.Context, job previewJob, set
 	if err = storage.ProtectPrivatePath(output, false); err != nil {
 		return err
 	}
-	return service.Database.Write(ctx, func(tx *sql.Tx) error {
+	file, err := os.OpenFile(output, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	id, _, idErr := physicalIdentity(file)
+	digest, size, hashErr := hashFile(ctx, file, previews.MaximumOutput)
+	syncErr := file.Sync()
+	file.Close()
+	if err = errors.Join(idErr, hashErr, syncErr); err != nil {
+		return err
+	}
+	if _, err = service.Database.Writer.ExecContext(ctx, "UPDATE preview_workspaces SET output_identity=? WHERE name=? AND directory_identity=?", id, filepath.Base(directory), dirID); err != nil {
+		return err
+	}
+	previewFilesMu.Lock()
+	defer previewFilesMu.Unlock()
+	locator := job.ID + ".preview"
+	result, err := service.Database.Writer.ExecContext(ctx, `INSERT INTO private_file_effects(kind,locator,file_identity,sha256,size_bytes,cleanup)
+	 SELECT 'preview',?,?,?,?,false FROM preview_cache WHERE id=? AND status='generating'`, locator, id, digest, size, job.ID)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return previews.Failure("PREVIEW_OBSOLETE")
+	}
+	if err = os.Link(output, service.previewPath(job.ID)); err != nil {
+		return err
+	}
+	parent, err := os.OpenRoot(service.previewDirectory())
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	if err = syncManagedDirectory(parent); err != nil {
+		return err
+	}
+	err = service.Database.Write(ctx, func(tx *sql.Tx) error {
 		if err := service.previewRead(ctx, tx, principal, job.DocumentID, job.Hash); err != nil {
 			return err
 		}
@@ -277,13 +312,23 @@ func (service *Service) generatePreview(ctx context.Context, job previewJob, set
 		if pending != 1 {
 			return previews.Failure("PREVIEW_OBSOLETE")
 		}
-		if err = service.trimPreviews(ctx, tx, current, info.Size(), current.AutomaticCleanup); err != nil {
+		if err = service.trimPreviews(ctx, tx, current, size, current.AutomaticCleanup); err != nil {
 			return err
 		}
-		if err = os.Rename(output, service.previewPath(job.ID)); err != nil {
+		cached, actual, err := cleanupFile(parent, locator)
+		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE preview_cache SET status='ready',media_type='application/pdf',size_bytes=?,generated_at=?,last_accessed_at=?,error_code='' WHERE id=?", info.Size(), now(), now(), job.ID)
+		cachedHash, cachedSize, readErr := hashFile(ctx, cached, size)
+		cached.Close()
+		if actual != id || readErr != nil || cachedHash != digest || cachedSize != size {
+			return scanFailure("PREVIEW_STORAGE_ERROR")
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE preview_cache SET status='ready',media_type='application/pdf',size_bytes=?,generated_at=?,last_accessed_at=?,error_code='' WHERE id=?", size, now(), now(), job.ID)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	return service.drainPrivateFiles(ctx, "preview")
 }

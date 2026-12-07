@@ -288,7 +288,8 @@ func (s *Service) generate(ctx context.Context, op Operation, password string) e
 		plain.Close()
 		return err
 	}
-	if schema != 1 {
+	// Migration 0002 adds host-local journals only. The portable schema is still 1.
+	if schema != 2 {
 		archive.Close()
 		plain.Close()
 		return fmt.Errorf("schema version incompatible: %d", schema)
