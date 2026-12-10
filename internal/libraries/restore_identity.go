@@ -47,3 +47,32 @@ func VerifyRestoreReference(rootPath, rootIdentity, relative, expectedHash strin
 	}
 	return identity, nil
 }
+
+// RecoveryFileIdentity identifies regular files below an opened private
+// directory. Weak identities cannot authorize removal after a restart.
+func RecoveryFileIdentity(root *os.Root, name string) (string, error) {
+	file, id, err := cleanupFile(root, name)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	_, stable, err := physicalIdentity(file)
+	if err != nil {
+		return "", err
+	}
+	if !stable {
+		return "", fmt.Errorf("file identity is not persistent")
+	}
+	return id, nil
+}
+
+func CaptureRecoveryIdentity(file *os.File) (string, error) {
+	id, stable, err := physicalIdentity(file)
+	if err != nil {
+		return "", err
+	}
+	if !stable {
+		return "", fmt.Errorf("file identity is not persistent")
+	}
+	return id, nil
+}

@@ -2,8 +2,8 @@ package backups
 
 import (
 	"context"
-
 	"database/sql"
+	"errors"
 
 	"fmt"
 	"io"
@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"gestor-documental/internal/audit"
 	"gestor-documental/internal/domain"
 	"gestor-documental/internal/libraries"
 	"gestor-documental/internal/licensing"
@@ -62,7 +61,7 @@ func (s *Service) ScheduleRestore(ctx context.Context, id, destination, actor st
 	return s.ScheduleRestoreWithMappings(ctx, id, destination, nil, actor, license)
 }
 
-func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destination string, mappings map[string]string, actor string, license *licensing.Client) (Operation, error) {
+func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destination string, mappings map[string]string, actor string, license *licensing.Client, request ...domain.RequestMetadata) (Operation, error) {
 	if err := activeLicense(ctx, license); err != nil {
 		return Operation{}, err
 	}
@@ -87,29 +86,27 @@ func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destinati
 			return Operation{}, fmt.Errorf("another restore is pending")
 		}
 	}
-	pkg, err := s.stagedPackage(id)
-	if err != nil {
+	if _, _, err = restoreAuthority(ctx, s.DB.Reader, actor, false); err != nil {
 		return Operation{}, err
 	}
-	defer pkg.Close()
-	if op.Manifest == nil || op.Manifest.CreatedAt != pkg.Manifest.CreatedAt || op.Manifest.Kind != pkg.Manifest.Kind {
-		return Operation{}, fmt.Errorf("backup changed since inspection")
+	if op.Manifest == nil {
+		return Operation{}, fmt.Errorf("backup has no verified inventory")
 	}
-	if pkg.Manifest.Kind == "full" {
-		if err = s.validateDestination(ctx, destination, pkg, op); err != nil {
+	if op.Manifest.Kind == "full" {
+		if err = s.validateDestination(ctx, destination); err != nil {
 			return Operation{}, err
 		}
 	} else {
 		destination = ""
 	}
 	known := map[string]RootSummary{}
-	for _, root := range pkg.Manifest.Roots {
+	for _, root := range op.Manifest.Roots {
 		known[root.ID] = root
 	}
 	cleanMappings := map[string]string{}
 	for id, pathname := range mappings {
 		root, exists := known[id]
-		if !exists || (pkg.Manifest.Kind == "full" && root.Source == "managed") {
+		if !exists || (op.Manifest.Kind == "full" && root.Source == "managed") {
 			return Operation{}, fmt.Errorf("invalid root mapping")
 		}
 		pathname = filepath.Clean(strings.TrimSpace(pathname))
@@ -123,6 +120,18 @@ func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destinati
 	}
 	op.Destination = destination
 	op.Mappings = cleanMappings
+	roots := map[string]*restoreRoot{}
+	for id, r := range known {
+		roots[id] = &restoreRoot{ID: id, LibraryID: r.LibraryID, Source: r.Source, OldPath: r.Path, Status: r.Status}
+	}
+	if err = s.resolveRoots(ctx, op, op.Manifest.Kind, roots); err != nil {
+		return Operation{}, err
+	}
+	op.Metadata = eventMetadata(request...)
+	if err = s.audit(ctx, actor, "backup.restore_scheduled", map[string]any{"operation_id": id, "kind": op.Manifest.Kind, "mapped_roots": len(cleanMappings)}, op.Metadata); err != nil {
+		return Operation{}, err
+	}
+
 	op.Error = ""
 	op.State = "pending_restart"
 	op.Stage = "Programada; reinicia el servicio para aplicarla"
@@ -130,15 +139,14 @@ func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destinati
 	if err = s.writeOperation(op); err != nil {
 		return Operation{}, err
 	}
-	_ = s.audit(ctx, actor, "backup.restore_scheduled", map[string]any{"operation_id": id, "kind": pkg.Manifest.Kind, "mapped_roots": len(cleanMappings)})
 	return op, nil
 }
 
-func (s *Service) validateDestination(ctx context.Context, destination string, pkg *Package, op Operation) error {
+func (s *Service) validateDestination(ctx context.Context, destination string) error {
 	if err := safeDirectory(destination); err != nil {
 		return err
 	}
-	if isWithin(s.Config.StateDirectory, destination) || isWithin(destination, s.Config.StateDirectory) || isWithin(s.Config.PrivateUploadDirectory(), destination) || isWithin(destination, s.Config.PrivateUploadDirectory()) {
+	if pathsOverlap(s.Config.StateDirectory, destination) || pathsOverlap(s.Config.PrivateUploadDirectory(), destination) {
 		return fmt.Errorf("destination overlaps private application data")
 	}
 	rows, err := s.DB.Reader.QueryContext(ctx, "SELECT canonical_path FROM storage_roots WHERE status NOT IN ('retired','superseded')")
@@ -151,48 +159,14 @@ func (s *Service) validateDestination(ctx context.Context, destination string, p
 		if err = rows.Scan(&root); err != nil {
 			return err
 		}
-		if filepath.IsAbs(root) && (isWithin(root, destination) || isWithin(destination, root)) {
+		if filepath.IsAbs(root) && pathsOverlap(root, destination) {
 			return fmt.Errorf("destination overlaps an existing documentary root")
 		}
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	// A retry may already occupy most of the volume with journaled files.
-	// Keep checking boundaries here and check space at each actual copy.
-	if op.Destination == destination {
-		var started bool
-		if err := s.DB.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM file_publications WHERE operation_id=? AND entry_key LIKE 'files/%')", op.ID).Scan(&started); err != nil {
-			return err
-		}
-		if started {
-			return nil
-		}
-	}
-	var needed uint64
-	for _, entry := range pkg.Manifest.Entries {
-		if strings.HasPrefix(entry.Name, "files/") {
-			needed += uint64(entry.Size)
-		}
-	}
-	available, err := storage.AvailableBytes(destination)
-	if err != nil {
-		return err
-	}
-	if available < needed+needed/5+64<<20 {
-		return fmt.Errorf("insufficient space for recovered documents")
-	}
 	return nil
-}
-
-func (s *Service) audit(ctx context.Context, actor, kind string, details map[string]any) error {
-	return s.DB.Write(ctx, func(tx *sql.Tx) error {
-		return audit.Append(ctx, tx, time.Now(), audit.Event{Type: kind, ActorUserID: actor, SystemActor: actor == "", Metadata: domain.RequestMetadata{RequestID: domain.NewID(), ObservedIP: "local"}, Details: details})
-	})
-}
-
-func (s *Service) RecordEvent(ctx context.Context, actor, kind string, details map[string]any) error {
-	return s.audit(ctx, actor, kind, details)
 }
 
 func (s *Service) ApplyPending(ctx context.Context, license *licensing.Client) error {
@@ -215,7 +189,7 @@ func (s *Service) ApplyPending(ctx context.Context, license *licensing.Client) e
 			op.Error = err.Error()
 			op.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			_ = s.writeOperation(op)
-			_ = s.audit(ctx, op.Actor, "backup.restore_failed", map[string]any{"operation_id": op.ID, "error_code": "RESTORE_APPLY_FAILED"})
+			s.logAuditFailure(op.ID, s.audit(ctx, op.Actor, "backup.restore_failed", map[string]any{"operation_id": op.ID, "error_code": "RESTORE_APPLY_FAILED"}, op.Metadata))
 			continue
 		}
 	}
@@ -241,6 +215,8 @@ type restoreFile struct {
 type restoreUpload struct {
 	ID, Locator          string
 	NewLocator, Identity string
+	Document, Hash       string
+	Size                 int64
 }
 type restoreIndex struct {
 	roots   map[string]*restoreRoot
@@ -248,9 +224,9 @@ type restoreIndex struct {
 	uploads map[string]*restoreUpload
 }
 
-func collectIndex(pkg *Package) (restoreIndex, error) {
+func collectIndex(ctx context.Context, pkg *Package) (restoreIndex, error) {
 	idx := restoreIndex{roots: map[string]*restoreRoot{}, files: map[string]*restoreFile{}, uploads: map[string]*restoreUpload{}}
-	err := decodeTable(pkg, "storage_roots", func(row map[string]any) error {
+	err := decodeTable(ctx, pkg, "storage_roots", func(row map[string]any) error {
 		r := &restoreRoot{ID: stringValue(row["id"]), LibraryID: stringValue(row["library_id"]), Source: stringValue(row["storage_source"]), OldPath: stringValue(row["canonical_path"]), Status: stringValue(row["status"]), Revision: intValue(row["configuration_revision"])}
 		if !validID(r.ID) {
 			return fmt.Errorf("invalid root identity")
@@ -261,7 +237,7 @@ func collectIndex(pkg *Package) (restoreIndex, error) {
 	if err != nil {
 		return idx, err
 	}
-	err = decodeTable(pkg, "physical_files", func(row map[string]any) error {
+	err = decodeTable(ctx, pkg, "physical_files", func(row map[string]any) error {
 		id := stringValue(row["id"])
 		if !validID(id) {
 			return fmt.Errorf("invalid file identity")
@@ -272,7 +248,7 @@ func collectIndex(pkg *Package) (restoreIndex, error) {
 	if err != nil {
 		return idx, err
 	}
-	err = decodeTable(pkg, "content_versions", func(row map[string]any) error {
+	err = decodeTable(ctx, pkg, "content_versions", func(row map[string]any) error {
 		file := idx.files[stringValue(row["physical_file_id"])]
 		if file != nil && file.CurrentVersion == stringValue(row["id"]) {
 			file.Hash = stringValue(row["sha256"])
@@ -283,7 +259,7 @@ func collectIndex(pkg *Package) (restoreIndex, error) {
 	if err != nil {
 		return idx, err
 	}
-	err = decodeTable(pkg, "physical_file_locations", func(row map[string]any) error {
+	err = decodeTable(ctx, pkg, "physical_file_locations", func(row map[string]any) error {
 		relative := stringValue(row["relative_path"])
 		if relative == "" || strings.Contains(relative, "\\") || !filepath.IsLocal(filepath.FromSlash(relative)) || filepath.ToSlash(filepath.Clean(filepath.FromSlash(relative))) != relative {
 			return fmt.Errorf("invalid relative file location")
@@ -306,10 +282,12 @@ func collectIndex(pkg *Package) (restoreIndex, error) {
 	if err != nil {
 		return idx, err
 	}
-	err = decodeTable(pkg, "documents", func(row map[string]any) error {
+	documents := map[string]*restoreFile{}
+	err = decodeTable(ctx, pkg, "documents", func(row map[string]any) error {
 		if row["deleted_at"] == nil {
 			if file := idx.files[stringValue(row["physical_file_id"])]; file != nil {
 				file.Document = true
+				documents[stringValue(row["id"])] = file
 			}
 		}
 		return nil
@@ -317,14 +295,14 @@ func collectIndex(pkg *Package) (restoreIndex, error) {
 	if err != nil {
 		return idx, err
 	}
-	err = decodeTable(pkg, "upload_items", func(row map[string]any) error {
+	err = decodeTable(ctx, pkg, "upload_items", func(row map[string]any) error {
 		status := stringValue(row["status"])
 		if status == "staged" || status == "retained" {
 			id := stringValue(row["id"])
 			if !validID(id) {
 				return fmt.Errorf("invalid upload identity")
 			}
-			idx.uploads[id] = &restoreUpload{ID: id, Locator: stringValue(row["private_temporary_locator"])}
+			idx.uploads[id] = &restoreUpload{ID: id, Locator: stringValue(row["private_temporary_locator"]), Document: stringValue(row["document_id"]), Hash: stringValue(row["sha256"]), Size: intValue(row["size_bytes"])}
 		}
 		return nil
 	})
@@ -332,6 +310,25 @@ func collectIndex(pkg *Package) (restoreIndex, error) {
 		return idx, err
 	}
 	if pkg.Manifest.Kind == "full" {
+		entries := make(map[string]Entry, len(pkg.Manifest.Entries))
+		for _, entry := range pkg.Manifest.Entries {
+			entries[entry.Name] = entry
+			switch {
+			case strings.HasPrefix(entry.Name, "files/"):
+				file := idx.files[strings.TrimPrefix(entry.Name, "files/")]
+				if file == nil || !file.Managed || !file.Available || !file.Document || idx.roots[file.Root] == nil || idx.roots[file.Root].Source != "managed" || !matchesVersion(entry, file) {
+					return idx, fmt.Errorf("managed entry %s does not match its current version", entry.Name)
+				}
+			case strings.HasPrefix(entry.Name, "uploads/"):
+				upload := idx.uploads[strings.TrimPrefix(entry.Name, "uploads/")]
+				if upload == nil || entry.Size != upload.Size || entry.SHA256 != upload.Hash || !matchesVersion(entry, documents[upload.Document]) {
+					return idx, fmt.Errorf("private entry %s does not match its current version", entry.Name)
+				}
+			}
+		}
+		if pkg.Manifest.PhysicalFiles != int64(len(entries)-len(tables)) {
+			return idx, fmt.Errorf("physical inventory count mismatch")
+		}
 		for _, file := range idx.files {
 			if file.Managed && file.Available && file.Document && pkg.Files["files/"+file.ID] == nil {
 				return idx, fmt.Errorf("managed document missing from complete backup")
@@ -346,31 +343,52 @@ func collectIndex(pkg *Package) (restoreIndex, error) {
 	return idx, nil
 }
 
+func matchesVersion(entry Entry, file *restoreFile) bool {
+	return file != nil && file.CurrentVersion != "" && len(file.Hash) == 64 && entry.Size == file.Size && entry.SHA256 == file.Hash
+}
+
 func (s *Service) apply(ctx context.Context, op *Operation) error {
-	var already int
-	err := s.DB.Reader.QueryRowContext(ctx, "SELECT count(*) FROM audit_events WHERE event_type='backup.restore_committed' AND ((details_json)::jsonb #>> '{operation_id}')=?", op.ID).Scan(&already)
-	if err != nil {
-		return err
-	}
-	if already > 0 {
+	var recovered string
+	err := s.DB.Reader.QueryRowContext(ctx, "SELECT coalesce(details_json::jsonb #>> '{recovery_user}','') FROM audit_events WHERE event_type='backup.restore_committed' AND details_json::jsonb #>> '{operation_id}'=? ORDER BY occurred_at DESC LIMIT 1", op.ID).Scan(&recovered)
+	if err == nil {
+		op.RecoveryUser = recovered
 		op.State = "complete"
+		op.Error = ""
 		op.Stage = "Restauración aplicada"
 		op.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		return s.writeOperation(*op)
+		if err = s.writeOperation(*op); err != nil {
+			return err
+		}
+		if err = s.cleanRestoreFiles(*op); err != nil {
+			s.logAuditFailure(op.ID, err)
+		}
+		return nil
 	}
-	pkg, err := s.stagedPackage(op.ID)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, _, err = restoreAuthority(ctx, s.DB.Reader, op.Actor, false); err != nil {
+		return err
+	}
+	if err = s.audit(ctx, op.Actor, "backup.restore_started", map[string]any{"operation_id": op.ID}, op.Metadata); err != nil {
+		return err
+	}
+	pkg, err := s.stagedPackage(ctx, *op)
 	if err != nil {
 		return err
 	}
 	defer pkg.Close()
-	idx, err := collectIndex(pkg)
+	idx, err := collectIndex(ctx, pkg)
 	if err != nil {
 		return err
 	}
 	if pkg.Manifest.Kind == "full" {
-		if err = s.validateDestination(ctx, op.Destination, pkg, *op); err != nil {
+		if err = s.validateDestination(ctx, op.Destination); err != nil {
 			return err
 		}
+	}
+	if err = s.resolveRoots(ctx, *op, pkg.Manifest.Kind, idx.roots); err != nil {
+		return err
 	}
 	op.State = "applying"
 	op.Stage = "Preparando documentos aislados"
@@ -378,19 +396,28 @@ func (s *Service) apply(ctx context.Context, op *Operation) error {
 	if err = s.writeOperation(*op); err != nil {
 		return err
 	}
-	if pkg.Manifest.Kind == "full" {
-		if err = s.prepareFiles(ctx, op, pkg, &idx); err != nil {
-			return err
-		}
-	}
-	op.Stage = "Comprobando referencias físicas"
-	_ = s.writeOperation(*op)
-	if err = s.prepareReferences(ctx, op, pkg.Manifest.Kind, &idx); err != nil {
+	if err = s.restoreSpace(ctx, *op, pkg, &idx); err != nil {
 		return err
 	}
 	op.Stage = "Guardando punto lógico de recuperación"
 	_ = s.writeOperation(*op)
 	if err = s.writeRecoveryPoint(ctx, op.ID); err != nil {
+		return err
+	}
+	if err = s.restoreSpace(ctx, *op, pkg, &idx); err != nil {
+		return err
+	}
+	if pkg.Manifest.Kind == "full" {
+		if err = s.prepareFiles(ctx, op, pkg, &idx); err != nil {
+			return err
+		}
+	}
+	if err = s.resolveRoots(ctx, *op, pkg.Manifest.Kind, idx.roots); err != nil {
+		return err
+	}
+	op.Stage = "Comprobando referencias físicas"
+	_ = s.writeOperation(*op)
+	if err = s.prepareReferences(ctx, pkg.Manifest.Kind, &idx); err != nil {
 		return err
 	}
 	op.Stage = "Aplicando datos lógicos"
@@ -406,36 +433,17 @@ func (s *Service) apply(ctx context.Context, op *Operation) error {
 	op.State = "complete"
 	op.Stage = "Restauración aplicada; inicia sesión nuevamente"
 	op.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	_ = os.Remove(filepath.Join(s.directory, op.ID+".plain"))
-	_ = os.Remove(filepath.Join(s.directory, op.ID+".incoming"))
-	return s.writeOperation(*op)
+	if err = s.writeOperation(*op); err != nil {
+		return err
+	}
+	pkg.Close()
+	if err = s.cleanRestoreFiles(*op); err != nil {
+		s.logAuditFailure(op.ID, err)
+	}
+	return nil
 }
 
-func (s *Service) prepareReferences(ctx context.Context, op *Operation, kind string, idx *restoreIndex) error {
-	for _, root := range idx.roots {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if kind == "full" && root.Source == "managed" {
-			root.Verified = root.NewPath != ""
-			continue
-		}
-		pathname := root.OldPath
-		if mapped := op.Mappings[root.ID]; mapped != "" {
-			pathname = mapped
-		}
-		if err := safeDirectory(pathname); err != nil {
-			continue
-		}
-		if isWithin(s.Config.StateDirectory, pathname) || isWithin(pathname, s.Config.StateDirectory) || isWithin(s.Config.PrivateUploadDirectory(), pathname) || isWithin(pathname, s.Config.PrivateUploadDirectory()) {
-			continue
-		}
-		canonical, identity, sensitive, err := libraries.InspectRestoreDirectory(pathname)
-		if err != nil {
-			continue
-		}
-		root.NewPath, root.Identity, root.Sensitive, root.Verified = canonical, identity, sensitive, true
-	}
+func (s *Service) prepareReferences(ctx context.Context, kind string, idx *restoreIndex) error {
 	for _, file := range idx.files {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -482,6 +490,15 @@ func (s *Service) prepareFiles(ctx context.Context, op *Operation, pkg *Package,
 			return err
 		}
 	}
+	if err = s.resolveRoots(ctx, *op, pkg.Manifest.Kind, idx.roots); err != nil {
+		return err
+	}
+	if len(idx.uploads) > 0 {
+		if err = storage.PrepareLocalPrivateDirectory(s.Config.PrivateUploadDirectory()); err != nil {
+			return err
+		}
+	}
+	copied := 0
 	for _, entry := range pkg.Manifest.Entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -496,11 +513,7 @@ func (s *Service) prepareFiles(ctx context.Context, op *Operation, pkg *Package,
 			if root == nil || root.Source != "managed" {
 				return fmt.Errorf("physical file has no managed root")
 			}
-			ext := filepath.Ext(file.Filename)
-			if !extensionPattern.MatchString(ext) {
-				ext = ".document"
-			}
-			file.Relative = id + ext
+			file.Relative = restoredName(file)
 			file.NewPath = filepath.Join(root.NewPath, file.Relative)
 			file.Identity, err = s.publishEntry(ctx, op.ID, pkg, file.NewPath, entry)
 			if err != nil {
@@ -512,13 +525,17 @@ func (s *Service) prepareFiles(ctx context.Context, op *Operation, pkg *Package,
 			if upload == nil {
 				return fmt.Errorf("upload entry has no row")
 			}
-			upload.NewLocator = "restore-" + op.ID + "-" + id + ".document"
-			if err := storage.PrepareLocalPrivateDirectory(s.Config.PrivateUploadDirectory()); err != nil {
-				return err
-			}
+			upload.NewLocator = restoredUploadName(op.ID, id)
+
 			upload.Identity, err = s.publishEntry(ctx, op.ID, pkg, filepath.Join(s.Config.PrivateUploadDirectory(), upload.NewLocator), entry)
 			if err != nil {
 				return err
+			}
+		}
+		if strings.HasPrefix(entry.Name, "files/") || strings.HasPrefix(entry.Name, "uploads/") {
+			copied++
+			if copied%256 == 1 {
+				s.progress(op, fmt.Sprintf("Recuperando archivo %d de %d", copied, pkg.Manifest.PhysicalFiles), op.Bytes)
 			}
 		}
 	}
@@ -541,13 +558,9 @@ func (s *Service) publishEntry(ctx context.Context, operation string, pkg *Packa
 	defer parent.Close()
 	publication := libraries.FilePublication{Database: s.DB, Operation: operation, Entry: expected.Name, Hash: expected.SHA256, Size: expected.Size}
 	id, err := publication.Publish(ctx, parent, filepath.Base(target), func() (io.ReadCloser, error) {
-		available, err := storage.AvailableBytes(folder)
-		if err != nil {
-			return nil, err
-		}
 		size := uint64(expected.Size)
-		if available < size+size/5+(64<<20) {
-			return nil, fmt.Errorf("insufficient space for recovered document")
+		if err := s.checkSpace(diskNeed{folder, size + size/5 + 4096}); err != nil {
+			return nil, err
 		}
 		return entry.Open()
 	}, nil)

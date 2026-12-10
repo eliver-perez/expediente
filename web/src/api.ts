@@ -118,11 +118,11 @@ export async function importLicense<T>(file: File): Promise<T> {
 export function inspectBackup<T>(file: File, password: string, progress: (percent: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open('POST', '/api/v1/restores/inspect'); request.timeout = 30 * 60_000;
+    request.open('POST', '/api/v1/restores/inspect'); request.timeout = 72 * 60 * 60_000;
     request.setRequestHeader('X-CSRF-Token', csrfToken);
     request.upload.onprogress = event => { if (event.lengthComputable) progress(Math.round(100 * event.loaded / event.total)); };
     request.onerror = () => reject(new APIError('NETWORK_ERROR', 'Se interrumpió la carga del respaldo.', 0));
-    request.ontimeout = () => reject(new APIError('REQUEST_TIMEOUT', 'La inspección excedió el tiempo disponible.', 0));
+    request.ontimeout = () => reject(new APIError('REQUEST_TIMEOUT', 'La transferencia excedió el tiempo disponible.', 0));
     request.onload = () => {
       let payload;
       try { payload = JSON.parse(request.responseText); } catch { reject(new APIError('INVALID_RESPONSE', 'El servidor no devolvió un resultado válido.', request.status)); return; }

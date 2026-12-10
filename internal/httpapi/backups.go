@@ -1,13 +1,18 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
+	"gestor-documental/internal/backups"
 	"gestor-documental/internal/domain"
 )
 
@@ -37,11 +42,18 @@ func (s *Server) backupList(w http.ResponseWriter, r *http.Request, p domain.Pri
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	visible := items[:0]
+	for _, op := range items {
+		if op.Kind == "restore" && (!p.Can("restore.manage") || op.Actor != p.User.ID) {
+			continue
+		}
+		visible = append(visible, op)
+	}
+	writeJSON(w, 200, map[string]any{"items": visible})
 }
 func (s *Server) backupGet(w http.ResponseWriter, r *http.Request, p domain.Principal) {
 	op, err := s.backups.Get(r.PathValue("id"))
-	if err != nil {
+	if err != nil || op.Kind == "restore" && (!p.Can("restore.manage") || op.Actor != p.User.ID) {
 		s.fail(w, r, domain.Failure("BACKUP_NOT_FOUND", "No se encontró la operación.", 404))
 		return
 	}
@@ -60,16 +72,15 @@ func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request, p domain.P
 		s.fail(w, r, domain.Failure("INVALID_REQUEST", "La contraseña es demasiado larga.", 422))
 		return
 	}
-	op, err := s.backups.Start(input.Kind, input.Password, p.User.ID)
+	op, err := s.backups.Start(input.Kind, input.Password, p.User.ID, metadata(r))
 	if err != nil {
-		s.fail(w, r, domain.Failure("BACKUP_CONFLICT", err.Error(), 409))
+		s.fail(w, r, err)
 		return
 	}
-	_ = s.backups.RecordEvent(r.Context(), p.User.ID, "backup.generation_started", map[string]any{"operation_id": op.ID, "kind": op.Kind})
 	writeJSON(w, 202, op)
 }
 func (s *Server) backupCancel(w http.ResponseWriter, r *http.Request, p domain.Principal) {
-	if err := s.backups.Cancel(r.PathValue("id")); err != nil {
+	if err := s.backups.Cancel(r.PathValue("id"), p.User.ID, metadata(r)); err != nil {
 		s.fail(w, r, domain.Failure("BACKUP_CONFLICT", err.Error(), 409))
 		return
 	}
@@ -96,17 +107,51 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, p domain
 		s.fail(w, r, domain.Failure("BACKUP_NOT_FOUND", "El respaldo no está disponible.", 404))
 		return
 	}
-	_ = s.backups.RecordEvent(r.Context(), p.User.ID, "backup.downloaded", map[string]any{"operation_id": r.PathValue("id")})
+	finish, err := s.backups.BeginDownload(r.Context(), p.User.ID, r.PathValue("id"), r.Method, metadata(r))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	controller := http.NewResponseController(w)
+	transfer := &backupResponse{ResponseWriter: w, deadline: controller.SetWriteDeadline, end: time.Now().Add(backupTransferLimit), ctx: r.Context()}
+	defer controller.SetWriteDeadline(time.Time{})
+	defer func() {
+		outcome := "completed"
+		switch {
+		case transfer.err != nil || r.Context().Err() != nil:
+			outcome = "interrupted"
+		case transfer.status >= 400:
+			outcome = "rejected"
+		case r.Method == "HEAD" || transfer.status == 304:
+			outcome = "no_body"
+		default:
+			if size, e := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64); e == nil && size != transfer.bytes {
+				outcome = "interrupted"
+			}
+		}
+		finish(transfer.status, transfer.bytes, outcome)
+	}()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.aidexbak\"", filepath.Base(r.PathValue("id"))))
-	http.ServeContent(w, r, "", info.ModTime(), file)
+	http.ServeContent(transfer, r, "", info.ModTime(), file)
+	if transfer.err == nil {
+		if err = controller.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			transfer.err = err
+		}
+	}
 }
 func (s *Server) restoreInspect(w http.ResponseWriter, r *http.Request, p domain.Principal) {
 	if s.backups == nil {
 		s.fail(w, r, domain.Failure("BACKUP_UNAVAILABLE", "Restauración no disponible.", 503))
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 128<<30)
+	controller := http.NewResponseController(w)
+	defer controller.SetReadDeadline(time.Time{})
+	defer controller.SetWriteDeadline(time.Time{})
+	end := time.Now().Add(backupTransferLimit)
+	_ = controller.SetWriteDeadline(end)
+	r.Body = http.MaxBytesReader(w, r.Body, backups.MaxPackage+(1<<20))
+	r.Body = &backupBody{ReadCloser: r.Body, deadline: controller.SetReadDeadline, end: end, ctx: r.Context()}
 	multipart, err := r.MultipartReader()
 	if err != nil {
 		s.fail(w, r, domain.Failure("INVALID_REQUEST", "Adjunta un archivo de respaldo.", 400))
@@ -120,7 +165,6 @@ func (s *Server) restoreInspect(w http.ResponseWriter, r *http.Request, p domain
 	}
 	if part.FormName() == "password" {
 		raw, e := io.ReadAll(io.LimitReader(part, 4097))
-		part.Close()
 		if e != nil || len(raw) > 4096 {
 			s.fail(w, r, domain.Failure("INVALID_REQUEST", "Contraseña no válida.", 422))
 			return
@@ -136,14 +180,17 @@ func (s *Server) restoreInspect(w http.ResponseWriter, r *http.Request, p domain
 		s.fail(w, r, domain.Failure("INVALID_REQUEST", "Falta el archivo.", 400))
 		return
 	}
-	op, err := s.backups.Inspect(r.Context(), part, password, p.User.ID)
-	part.Close()
+	op, err := s.backups.StartInspection(r.Context(), part, password, p.User.ID, metadata(r))
+	_ = controller.SetWriteDeadline(time.Now().Add(backupIdleTimeout))
 	if err != nil {
-		s.fail(w, r, domain.Failure("BACKUP_INVALID", err.Error(), 422))
+		var failure *domain.Error
+		if !errors.As(err, &failure) {
+			err = domain.Failure("BACKUP_INVALID", err.Error(), 422)
+		}
+		s.fail(w, r, err)
 		return
 	}
-	_ = s.backups.RecordEvent(r.Context(), p.User.ID, "backup.inspected", map[string]any{"operation_id": op.ID, "kind": op.Manifest.Kind})
-	writeJSON(w, 200, op)
+	writeJSON(w, 202, op)
 }
 func (s *Server) restoreConfirm(w http.ResponseWriter, r *http.Request, p domain.Principal) {
 	var input struct {
@@ -159,7 +206,7 @@ func (s *Server) restoreConfirm(w http.ResponseWriter, r *http.Request, p domain
 		s.fail(w, r, domain.Failure("RESTORE_CONFIRMATION_REQUIRED", "Confirma expresamente la restauración.", 422))
 		return
 	}
-	op, err := s.backups.ScheduleRestoreWithMappings(r.Context(), r.PathValue("id"), strings.TrimSpace(input.Destination), input.Mappings, p.User.ID, s.identity.License)
+	op, err := s.backups.ScheduleRestoreWithMappings(r.Context(), r.PathValue("id"), strings.TrimSpace(input.Destination), input.Mappings, p.User.ID, s.identity.License, metadata(r))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -172,7 +219,7 @@ func (s *Server) restoreDiscard(w http.ResponseWriter, r *http.Request, p domain
 		s.fail(w, r, domain.Failure("BACKUP_NOT_FOUND", "No se encontró la vista previa.", 404))
 		return
 	}
-	if err = s.backups.CancelInspection(op.ID); err != nil {
+	if err = s.backups.CancelInspection(r.Context(), op.ID, p.User.ID, metadata(r)); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -184,10 +231,75 @@ func (s *Server) restoreRetry(w http.ResponseWriter, r *http.Request, p domain.P
 		s.fail(w, r, domain.Failure("BACKUP_NOT_FOUND", "No se encontró una restauración reintentable.", 404))
 		return
 	}
-	result, err := s.backups.ScheduleRestoreWithMappings(r.Context(), op.ID, op.Destination, op.Mappings, p.User.ID, s.identity.License)
+	result, err := s.backups.ScheduleRestoreWithMappings(r.Context(), op.ID, op.Destination, op.Mappings, p.User.ID, s.identity.License, metadata(r))
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, 202, result)
+}
+
+const backupIdleTimeout = 2 * time.Minute
+const backupTransferLimit = 72 * time.Hour
+
+func transferDeadline(ctx context.Context, end time.Time, set func(time.Time) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(end) {
+		return context.DeadlineExceeded
+	}
+	deadline := time.Now().Add(backupIdleTimeout)
+	if end.Before(deadline) {
+		deadline = end
+	}
+	err := set(deadline)
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return err
+}
+
+type backupBody struct {
+	io.ReadCloser
+	deadline func(time.Time) error
+	end      time.Time
+	ctx      context.Context
+}
+
+func (r *backupBody) Read(p []byte) (int, error) {
+	if err := transferDeadline(r.ctx, r.end, r.deadline); err != nil {
+		return 0, err
+	}
+	return r.ReadCloser.Read(p)
+}
+
+type backupResponse struct {
+	http.ResponseWriter
+	deadline func(time.Time) error
+	end      time.Time
+	ctx      context.Context
+	status   int
+	bytes    int64
+	err      error
+}
+
+func (w *backupResponse) WriteHeader(code int) {
+	if w.status != 0 {
+		return
+	}
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *backupResponse) Write(p []byte) (int, error) {
+	if w.err = transferDeadline(w.ctx, w.end, w.deadline); w.err != nil {
+		return 0, w.err
+	}
+	if w.status == 0 {
+		w.WriteHeader(200)
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes += int64(n)
+	w.err = err
+	return n, err
 }

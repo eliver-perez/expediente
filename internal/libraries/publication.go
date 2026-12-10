@@ -58,10 +58,11 @@ func (p FilePublication) record(ctx context.Context, parent *os.Root) (r publica
 
 func openStaging(parent *os.Root, recorded string) (*os.Root, string, error) {
 	if recorded == "" {
-		if err := makePublicationDirectory(parent); err != nil && !os.IsExist(err) {
-			return nil, "", err
-		}
-		if err := syncManagedDirectory(parent); err != nil {
+		if err := makePublicationDirectory(parent); err == nil {
+			if err = syncManagedDirectory(parent); err != nil {
+				return nil, "", err
+			}
+		} else if !os.IsExist(err) {
 			return nil, "", err
 		}
 	}
@@ -194,6 +195,9 @@ func (p FilePublication) Publish(ctx context.Context, parent *os.Root, name stri
 		if err = makePublicationDirectory(parent); err != nil {
 			return "", err
 		}
+		if err = syncManagedDirectory(parent); err != nil {
+			return "", err
+		}
 		stage, dirID, err = openStaging(parent, "")
 		r.name = "" // Any displaced directory and its entries are left intact.
 	}
@@ -250,20 +254,23 @@ func (p FilePublication) Publish(ctx context.Context, parent *os.Root, name stri
 		return "", err
 	}
 	f.Close()
-	// Sync a write-capable handle even on Windows when resuming a completed copy.
-	writer, err := stage.OpenFile(r.name, os.O_WRONLY, 0)
-	if err != nil {
-		return "", err
-	}
-	actual, _, idErr := physicalIdentity(writer)
-	if idErr != nil || actual != r.identity {
+	// New copies were flushed by copy. Reused bytes may have survived a
+	// stop before that flush, so sync a write-capable handle on recovery.
+	if verified {
+		writer, err := stage.OpenFile(r.name, os.O_WRONLY, 0)
+		if err != nil {
+			return "", err
+		}
+		actual, _, idErr := physicalIdentity(writer)
+		if idErr != nil || actual != r.identity {
+			writer.Close()
+			return "", scanFailure("STORAGE_COLLISION")
+		}
+		err = writer.Sync()
 		writer.Close()
-		return "", scanFailure("STORAGE_COLLISION")
-	}
-	err = writer.Sync()
-	writer.Close()
-	if err != nil {
-		return "", err
+		if err != nil {
+			return "", err
+		}
 	}
 	dir, err := parent.Open(".")
 	if err != nil {

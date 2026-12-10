@@ -30,7 +30,7 @@ func intValue(v any) int64 {
 }
 
 // Decode bounded JSON-lines without trusting archive-provided column names.
-func decodeTable(pkg *Package, name string, visit func(map[string]any) error) error {
+func decodeTable(ctx context.Context, pkg *Package, name string, visit func(map[string]any) error) error {
 	if !tableSet[name] {
 		return fmt.Errorf("unlisted table")
 	}
@@ -43,8 +43,8 @@ func decodeTable(pkg *Package, name string, visit func(map[string]any) error) er
 		return err
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 64<<20)
+	scanner := bufio.NewScanner(&contextReader{ctx, file})
+	scanner.Buffer(make([]byte, 64*1024), maxTableLine)
 	if !scanner.Scan() {
 		return fmt.Errorf("missing table header")
 	}
@@ -85,8 +85,8 @@ func decodeTable(pkg *Package, name string, visit func(map[string]any) error) er
 			return err
 		}
 		count++
-		if count > 5000000 {
-			return fmt.Errorf("too many table rows")
+		if count > pkg.Manifest.Tables[name] {
+			return fmt.Errorf("table row count mismatch: %s", name)
 		}
 	}
 	if err = scanner.Err(); err != nil {
@@ -108,10 +108,9 @@ func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package
 	if _, err = tx.ExecContext(ctx, "SET CONSTRAINTS ALL DEFERRED"); err != nil {
 		return err
 	}
-	var username, display, hash string
-	err = tx.QueryRowContext(ctx, `SELECT username,display_name,password_hash FROM users WHERE id=? AND EXISTS(SELECT 1 FROM global_role_assignments WHERE user_id=users.id AND role_id='installation_admin')`, op.Actor).Scan(&username, &display, &hash)
+	display, hash, err := restoreAuthority(ctx, tx, op.Actor, true)
 	if err != nil {
-		return fmt.Errorf("destination administrator unavailable: %w", err)
+		return err
 	}
 	// Local identities cannot authorize cleanup against the newly imported installation.
 	if _, err = tx.ExecContext(ctx, "DELETE FROM file_publications WHERE entry_key='materialization' OR operation_id=?", op.ID); err != nil {
@@ -139,6 +138,11 @@ func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package
 			return fmt.Errorf("clear %s: %w", table, err)
 		}
 	}
+	dbPath, err := s.databaseDirectory(ctx)
+	if err != nil {
+		return err
+	}
+	checkSpace := func() error { return s.checkSpace(diskNeed{dbPath, 0}) }
 	for _, table := range tables {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -151,7 +155,7 @@ func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package
 		if entry == nil {
 			return fmt.Errorf("missing required table")
 		}
-		if err = importTable(ctx, tx, pkg, entry, table, columns, idx); err != nil {
+		if err = importTable(ctx, tx, pkg, entry, table, columns, idx, checkSpace); err != nil {
 			return fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
@@ -169,7 +173,6 @@ func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package
 	if _, err = tx.ExecContext(ctx, "INSERT INTO global_role_assignments(user_id,role_id) VALUES(?,'installation_admin')", newID); err != nil {
 		return err
 	}
-	op.RecoveryUser = newUser
 	if err = postImport(ctx, tx, op, idx, pkg.Manifest.Kind, newID); err != nil {
 		return err
 	}
@@ -183,13 +186,17 @@ func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package
 	if _, err = tx.ExecContext(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
 		return err
 	}
-	if err = audit.Append(ctx, tx, time.Now(), audit.Event{Type: "backup.restore_committed", SystemActor: true, Metadata: domain.RequestMetadata{RequestID: domain.NewID(), ObservedIP: "local"}, Details: map[string]any{"operation_id": op.ID, "kind": pkg.Manifest.Kind, "requested_by": op.Actor, "recovery_user": newUser}}); err != nil {
+	if err = audit.Append(ctx, tx, time.Now(), audit.Event{Type: "backup.restore_committed", SystemActor: true, Metadata: eventMetadata(op.Metadata), Details: map[string]any{"operation_id": op.ID, "kind": pkg.Manifest.Kind, "requested_by": op.Actor, "recovery_user": newUser, "user_agent": op.Metadata.UserAgent}}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	op.RecoveryUser = newUser
+	return nil
 }
 
-func importTable(ctx context.Context, tx *sql.Tx, pkg *Package, entry *zip.File, table string, columns []string, idx *restoreIndex) error {
+func importTable(ctx context.Context, tx *sql.Tx, pkg *Package, entry *zip.File, table string, columns []string, idx *restoreIndex, spaceCheck func() error) error {
 	// Validate against the destination schema, not the archive's self-description.
 	file, err := entry.Open()
 	if err != nil {
@@ -197,7 +204,7 @@ func importTable(ctx context.Context, tx *sql.Tx, pkg *Package, entry *zip.File,
 	}
 	defer file.Close()
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 64<<20)
+	scanner.Buffer(make([]byte, 64*1024), maxTableLine)
 	if !scanner.Scan() {
 		return fmt.Errorf("table header missing")
 	}
@@ -223,13 +230,31 @@ func importTable(ctx context.Context, tx *sql.Tx, pkg *Package, entry *zip.File,
 	if table == "audit_events" {
 		suffix = " ON CONFLICT(id) DO NOTHING"
 	}
-	statement, err := tx.PrepareContext(ctx, "INSERT INTO \""+table+"\"("+strings.Join(quoted, ",")+") VALUES("+strings.Join(placeholders, ",")+")"+suffix)
-	if err != nil {
+	const batchRows = 128
+	const batchBytes = 4 << 20
+	rowSQL := "(" + strings.Join(placeholders, ",") + ")"
+	prefix := "INSERT INTO \"" + table + "\"(" + strings.Join(quoted, ",") + ") VALUES "
+	params := make([]any, 0, batchRows*len(header))
+	flush := func() error {
+		if len(params) == 0 {
+			return nil
+		}
+		values := strings.Repeat(rowSQL+",", len(params)/len(header))
+		_, err := tx.ExecContext(ctx, prefix+strings.TrimSuffix(values, ",")+suffix, params...)
+		params = params[:0]
 		return err
 	}
-	defer statement.Close()
+	var buffered int
 	var count int64
+	var bytesSinceSpaceCheck int
 	for scanner.Scan() {
+		bytesSinceSpaceCheck += len(scanner.Bytes())
+		if spaceCheck != nil && (count%1024 == 0 || bytesSinceSpaceCheck >= 16<<20) {
+			if err = spaceCheck(); err != nil {
+				return err
+			}
+			bytesSinceSpaceCheck = 0
+		}
 		if err = ctx.Err(); err != nil {
 			return err
 		}
@@ -263,15 +288,23 @@ func importTable(ctx context.Context, tx *sql.Tx, pkg *Package, entry *zip.File,
 			}
 			values[i] = value
 		}
-		if _, err = statement.ExecContext(ctx, values...); err != nil {
-			return err
+		params = append(params, values...)
+		buffered += len(scanner.Bytes())
+		if len(params) >= batchRows*len(header) || buffered >= batchBytes {
+			if err = flush(); err != nil {
+				return err
+			}
+			buffered = 0
 		}
 		count++
-		if count > 5000000 {
-			return fmt.Errorf("table row limit exceeded")
+		if count > pkg.Manifest.Tables[table] {
+			return fmt.Errorf("table count mismatch")
 		}
 	}
 	if err = scanner.Err(); err != nil {
+		return err
+	}
+	if err = flush(); err != nil {
 		return err
 	}
 	if count != pkg.Manifest.Tables[table] {
@@ -380,6 +413,14 @@ func normalizeRow(table string, row map[string]any, idx *restoreIndex, kind stri
 		if stringValue(row["state"]) == "planned" {
 			row["state"] = "failed"
 			row["error_code"] = "RESTORE_REVIEW"
+		}
+	case "entity_deletions":
+		if stringValue(row["execution_status"]) != "completed" {
+			row["execution_status"] = "failed"
+			row["execution_error"] = "RESTORE_REPLAN_REQUIRED"
+		}
+		if stringValue(row["state"]) == "cleanup_pending" {
+			row["state"] = "complete"
 		}
 	case "deletion_cleanup":
 		row["status"] = "attention"

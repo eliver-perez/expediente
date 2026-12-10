@@ -38,7 +38,7 @@ func (s *Service) writeRecoveryPoint(ctx context.Context, id string) error {
 		plain.Close()
 		return err
 	}
-	archive := zip.NewWriter(plain)
+	archive := zip.NewWriter(&budgetWriter{s: s, path: s.directory, dest: plain})
 	tx, err := s.DB.Reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		archive.Close()
@@ -112,7 +112,15 @@ func (s *Service) writeRecoveryPoint(ctx context.Context, id string) error {
 	}
 	sealed := filepath.Join(s.directory, ".recovery-"+id+".aidexbak")
 	defer os.Remove(sealed)
-	if err = seal(plain.Name(), sealed, ""); err != nil {
+	plainInfo, err := os.Stat(plain.Name())
+	if err != nil {
+		return err
+	}
+	plainBytes := uint64(plainInfo.Size())
+	if err = s.checkSpace(diskNeed{s.directory, plainBytes + plainBytes/1024 + 4096}); err != nil {
+		return err
+	}
+	if err = seal(ctx, plain.Name(), sealed, ""); err != nil {
 		return err
 	}
 	return os.Rename(sealed, final)

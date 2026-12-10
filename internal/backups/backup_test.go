@@ -137,7 +137,7 @@ func syntheticPrivateUpload(t *testing.T, inst *testInstallation) {
 	if err := storage.PrepareLocalPrivateDirectory(directory); err != nil {
 		t.Fatal(err)
 	}
-	item, batch, file, doc := domain.NewID(), domain.NewID(), domain.NewID(), domain.NewID()
+	item, batch, file, doc, version := domain.NewID(), domain.NewID(), domain.NewID(), domain.NewID(), domain.NewID()
 	locator := item + ".document"
 	payload := []byte("classified private original")
 	if err := os.WriteFile(filepath.Join(directory, locator), payload, 0600); err != nil {
@@ -150,7 +150,8 @@ func syntheticPrivateUpload(t *testing.T, inst *testInstallation) {
 			q string
 			a []any
 		}{
-			{"INSERT INTO physical_files(id,library_id,storage_source,availability,integrity_status,created_at) VALUES(?,?,'managed','staged','verified',?)", []any{file, library, now}},
+			{"INSERT INTO physical_files(id,library_id,storage_source,availability,integrity_status,current_content_version_id,created_at) VALUES(?,?,'managed','staged','verified',?,?)", []any{file, library, version, now}},
+			{"INSERT INTO content_versions(id,physical_file_id,generation,size_bytes,os_modified_at,sha256,observed_change_key,observed_at,change_origin) VALUES(?,?,1,?,?,?,?,?,'upload')", []any{version, file, len(payload), now, hex.EncodeToString(digest[:]), version, now}},
 			{"INSERT INTO documents(id,library_id,physical_file_id,original_filename,filename_search_key,title,created_at) VALUES(?,?,?,'classified.docx','classified.docx','Classified',?)", []any{doc, library, file, now}},
 			{"INSERT INTO upload_batches(id,library_id,created_by,client_batch_id,created_at) VALUES(?,?,?,?,?)", []any{batch, library, inst.admin, domain.NewID(), now}},
 			{"INSERT INTO upload_items(id,batch_id,library_id,client_file_id,original_filename,document_id,private_temporary_locator,status,size_bytes,sha256,created_at) VALUES(?,?,?,?,'classified.docx',?,?,'retained',?,?,?)", []any{item, batch, library, domain.NewID(), doc, locator, len(payload), hex.EncodeToString(digest[:]), now}},
@@ -311,7 +312,7 @@ func TestBasicAndFullTransferNeverMoveLicenseOrOriginals(t *testing.T) {
 			if strings.Contains(string(packageBytes), sourceLicense) {
 				t.Fatal("source installation ID leaked")
 			}
-			if _, err = openPackage(pathname, filepath.Join(source.home, "wrong.plain"), "wrong"); err == nil {
+			if _, err = verifySealed(context.Background(), "", pathname, "wrong"); err == nil {
 				t.Fatal("wrong password accepted")
 			}
 			file, err := os.Open(pathname)
@@ -326,7 +327,7 @@ func TestBasicAndFullTransferNeverMoveLicenseOrOriginals(t *testing.T) {
 			if inspected.Manifest.Kind != kind {
 				t.Fatal("wrong kind")
 			}
-			stage, err := dest.svc.stagedPackage(inspected.ID)
+			stage, err := dest.svc.stagedPackage(context.Background(), inspected)
 			if err != nil {
 				t.Fatal(err)
 			}

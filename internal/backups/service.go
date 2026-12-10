@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,27 +24,41 @@ import (
 )
 
 type Operation struct {
-	ID           string            `json:"id"`
-	Kind         string            `json:"kind"`
-	State        string            `json:"state"`
-	Stage        string            `json:"stage"`
-	Actor        string            `json:"actor"`
-	CreatedAt    string            `json:"created_at"`
-	UpdatedAt    string            `json:"updated_at"`
-	Bytes        int64             `json:"bytes"`
-	Error        string            `json:"error,omitempty"`
-	Manifest     *Manifest         `json:"manifest,omitempty"`
-	Destination  string            `json:"destination,omitempty"`
-	RecoveryUser string            `json:"recovery_user,omitempty"`
-	Mappings     map[string]string `json:"mappings,omitempty"`
+	ID               string                 `json:"id"`
+	Kind             string                 `json:"kind"`
+	State            string                 `json:"state"`
+	Stage            string                 `json:"stage"`
+	Actor            string                 `json:"actor"`
+	CreatedAt        string                 `json:"created_at"`
+	UpdatedAt        string                 `json:"updated_at"`
+	Bytes            int64                  `json:"bytes"`
+	Error            string                 `json:"error,omitempty"`
+	Manifest         *Manifest              `json:"manifest,omitempty"`
+	Destination      string                 `json:"destination,omitempty"`
+	RecoveryUser     string                 `json:"recovery_user,omitempty"`
+	Mappings         map[string]string      `json:"mappings,omitempty"`
+	Metadata         domain.RequestMetadata `json:"-"`
+	ManifestDigest   string                 `json:"-"`
+	IncomingIdentity string                 `json:"-"`
+	PlainIdentity    string                 `json:"-"`
 }
+type operationRecord struct {
+	Operation
+	Request  domain.RequestMetadata `json:"request,omitempty"`
+	Digest   string                 `json:"manifest_digest,omitempty"`
+	Incoming string                 `json:"incoming_identity,omitempty"`
+	Plain    string                 `json:"plain_identity,omitempty"`
+}
+
 type Service struct {
-	DB        *storage.Database
-	Config    config.Config
-	directory string
-	mu        sync.Mutex
-	active    string
-	cancel    context.CancelFunc
+	DB               *storage.Database
+	Config           config.Config
+	directory        string
+	mu               sync.Mutex
+	active           string
+	cancel           context.CancelFunc
+	networkDownloads chan struct{}
+	spaceProbe       func(string) (string, uint64, error)
 }
 
 func New(db *storage.Database, cfg config.Config) (*Service, error) {
@@ -53,7 +66,7 @@ func New(db *storage.Database, cfg config.Config) (*Service, error) {
 	if err := storage.PrepareLocalPrivateDirectory(directory); err != nil {
 		return nil, err
 	}
-	svc := &Service{DB: db, Config: cfg, directory: directory}
+	svc := &Service{DB: db, Config: cfg, directory: directory, networkDownloads: make(chan struct{}, 2), spaceProbe: storage.FilesystemSpace}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return nil, err
@@ -71,14 +84,16 @@ func New(db *storage.Database, cfg config.Config) (*Service, error) {
 			_ = os.Remove(filepath.Join(directory, entry.Name()))
 			continue
 		}
+		if strings.HasPrefix(entry.Name(), ".download-") && strings.HasSuffix(entry.Name(), ".json") {
+			svc.replayDownload(entry.Name())
+			continue
+		}
 		if strings.HasSuffix(entry.Name(), ".json") {
 			var op Operation
-			if svc.readOperation(strings.TrimSuffix(entry.Name(), ".json"), &op) == nil && op.State == "running" {
-				op.State = "interrupted"
-				op.Stage = "Interrupted by service restart"
-				op.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-				_ = svc.writeOperation(op)
-				_ = os.Remove(filepath.Join(directory, op.ID+".aidexbak"))
+			if svc.readOperation(strings.TrimSuffix(entry.Name(), ".json"), &op) == nil {
+				if err := svc.reconcileOperation(op); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -100,7 +115,11 @@ func (s *Service) writeOperation(op Operation) error {
 	if !validID(op.ID) {
 		return fmt.Errorf("invalid operation id")
 	}
-	data, err := json.Marshal(op)
+	return s.writeRecord(s.opPath(op.ID), operationRecord{Operation: op, Request: op.Metadata, Digest: op.ManifestDigest, Incoming: op.IncomingIdentity, Plain: op.PlainIdentity})
+}
+
+func (s *Service) writeRecord(path string, record any) error {
+	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
@@ -124,7 +143,10 @@ func (s *Service) writeOperation(op Operation) error {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.opPath(op.ID))
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return storage.SyncDirectory(s.directory)
 }
 func (s *Service) readOperation(id string, target *Operation) error {
 	if !validID(id) {
@@ -134,9 +156,12 @@ func (s *Service) readOperation(id string, target *Operation) error {
 	if err != nil {
 		return err
 	}
-	if err = json.Unmarshal(data, target); err != nil {
+	var record operationRecord
+	if err = json.Unmarshal(data, &record); err != nil {
 		return err
 	}
+	*target = record.Operation
+	target.Metadata, target.ManifestDigest, target.IncomingIdentity, target.PlainIdentity = record.Request, record.Digest, record.Incoming, record.Plain
 	if target.ID != id {
 		return fmt.Errorf("operation identity mismatch")
 	}
@@ -193,18 +218,22 @@ func (s *Service) Path(id string) (string, error) {
 	}
 	return path, nil
 }
-func (s *Service) Start(kind, password, actor string) (Operation, error) {
+func (s *Service) Start(kind, password, actor string, request ...domain.RequestMetadata) (Operation, error) {
 	if kind != "basic" && kind != "full" {
-		return Operation{}, fmt.Errorf("invalid backup kind")
+		return Operation{}, domain.Failure("INVALID_REQUEST", "Selecciona un respaldo básico o completo.", 422)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active != "" {
-		return Operation{}, fmt.Errorf("another backup is running")
+		return Operation{}, domain.Failure("BACKUP_BUSY", "Hay otra generación o inspección en curso.", 409)
 	}
 	id := domain.NewID()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	op := Operation{ID: id, Kind: kind, State: "running", Stage: "Validando datos", Actor: actor, CreatedAt: now, UpdatedAt: now}
+	op.Metadata = eventMetadata(request...)
+	if err := s.audit(context.Background(), actor, "backup.generation_started", operationDetails(op), op.Metadata); err != nil {
+		return Operation{}, err
+	}
 	if err := s.writeOperation(op); err != nil {
 		return Operation{}, err
 	}
@@ -214,32 +243,22 @@ func (s *Service) Start(kind, password, actor string) (Operation, error) {
 	go func() {
 		defer cancel()
 		err := s.generate(ctx, op, password)
-		s.mu.Lock()
-		s.active = ""
-		s.cancel = nil
-		s.mu.Unlock()
+		defer s.release()
 		if err != nil {
-			op.State = "failed"
-			op.Stage = "No se generó el respaldo"
-			if errors.Is(err, context.Canceled) {
-				op.State = "cancelled"
-				op.Stage = "Cancelado"
-			}
-			op.Error = err.Error()
-			op.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-			_ = s.writeOperation(op)
-			_ = s.audit(context.Background(), actor, "backup.generation_failed", map[string]any{"operation_id": id, "kind": kind, "error_code": "BACKUP_GENERATION_FAILED"})
-		} else {
-			_ = s.audit(context.Background(), actor, "backup.generation_completed", map[string]any{"operation_id": id, "kind": kind})
+			s.operationFailed(op, err, "backup.generation_failed")
 		}
+
 	}()
 	return op, nil
 }
-func (s *Service) Cancel(id string) error {
+func (s *Service) Cancel(id string, actor string, request ...domain.RequestMetadata) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active != id || s.cancel == nil {
 		return fmt.Errorf("operation is not running")
+	}
+	if err := s.audit(context.Background(), actor, "backup.generation_cancel_requested", map[string]any{"operation_id": id}, request...); err != nil {
+		return err
 	}
 	s.cancel()
 	return nil
@@ -261,7 +280,7 @@ func (s *Service) generate(ctx context.Context, op Operation, password string) e
 		plain.Close()
 		return err
 	}
-	archive := zip.NewWriter(plain)
+	archive := zip.NewWriter(&budgetWriter{s: s, path: s.directory, dest: plain})
 	manifest := Manifest{Product: "AIDEX", Format: 1, Schema: 1, Build: buildinfo.DisplayVersion(), Kind: op.Kind, CreatedAt: op.CreatedAt, Tables: map[string]int64{}, Entries: []Entry{}}
 	tx, err := s.DB.Reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
@@ -372,22 +391,62 @@ func (s *Service) generate(ctx context.Context, op Operation, password string) e
 	}
 	s.progress(&op, "Sellando paquete", 0)
 	final := filepath.Join(s.directory, op.ID+".aidexbak")
-	if err = seal(plain.Name(), final, password); err != nil {
+	plainInfo, err := os.Stat(plain.Name())
+	if err != nil {
+		return err
+	}
+	plainBytes := uint64(plainInfo.Size())
+	if err = s.checkSpace(diskNeed{s.directory, plainBytes + plainBytes/1024 + 4096}); err != nil {
+		return err
+	}
+	if err = seal(ctx, plain.Name(), final, password); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
 		os.Remove(final)
 		return err
 	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			_ = os.Remove(final)
+		}
+	}()
+	s.progress(&op, "Verificando el paquete generado", 0)
+	pkg, err := verifySealed(ctx, plain.Name(), final, password)
+	if err != nil {
+		return err
+	}
+	defer pkg.Close()
+	if err = validateInventory(pkg); err != nil {
+		return err
+	}
+	if err = s.validateLogical(ctx, pkg, op.ID); err != nil {
+		return err
+	}
+	if err = s.audit(ctx, op.Actor, "backup.generation_completed", operationDetails(op), op.Metadata); err != nil {
+		return err
+	}
 	op.State = "complete"
 	op.Stage = "Listo para descargar"
-	op.Manifest = &manifest
-	info, _ := os.Stat(final)
-	if info != nil {
-		op.Bytes = info.Size()
+	op.Manifest = manifestSummary(pkg.Manifest)
+	op.ManifestDigest = pkg.ManifestDigest
+	info, err := os.Stat(final)
+	if err != nil {
+		return err
 	}
+	op.Bytes = info.Size()
 	op.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	return s.writeOperation(op)
+	if err = s.writeOperation(op); err != nil {
+		return err
+	}
+	accepted = true
+	return nil
+}
+
+func manifestSummary(m Manifest) *Manifest {
+	m.Entries = nil // The ZIP owns the inventory. Polling only needs its summary.
+	return &m
 }
 
 func exportTable(ctx context.Context, tx *sql.Tx, archive *zip.Writer, table string) (int64, Entry, error) {
@@ -443,12 +502,16 @@ func exportTable(ctx context.Context, tx *sql.Tx, archive *zip.Writer, table str
 				items[i] = string(b)
 			}
 		}
+		before := counter.n
 		if err = encoder.Encode(items); err != nil {
 			return 0, Entry{}, err
 		}
+		if counter.n-before >= maxTableLine {
+			return 0, Entry{}, fmt.Errorf("table row exceeds portable format capacity")
+		}
 		count++
-		if count > 5000000 {
-			return 0, Entry{}, fmt.Errorf("table row limit exceeded")
+		if counter.n > maxExpanded {
+			return 0, Entry{}, fmt.Errorf("expanded table exceeds portable format capacity")
 		}
 	}
 	if err = rows.Err(); err != nil {
@@ -553,7 +616,12 @@ func (s *Service) exportFiles(ctx context.Context, tx *sql.Tx, archive *zip.Writ
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		s.progress(op, fmt.Sprintf("Copiando documento %d de %d", i+1, len(targets)), int64(i))
+		if i == 0 || i%256 == 0 {
+			s.progress(op, fmt.Sprintf("Copiando documento %d de %d", i+1, len(targets)), int64(i))
+		}
+		if len(m.Entries) >= maxEntries-1 {
+			return fmt.Errorf("too many archive entries")
+		}
 		entry, e := copyPhysical(ctx, archive, target)
 		if e != nil {
 			return fmt.Errorf("no se pudo leer un archivo necesario: %w", e)

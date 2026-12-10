@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"gestor-documental/internal/audit"
@@ -587,8 +588,11 @@ func (s *Service) RetryDeletionCleanup(ctx context.Context, p domain.Principal, 
 	if err != nil {
 		return DeletionPlan{}, err
 	}
+	if slices.Contains(status.Diagnostics, "RESTORE_REPLAN_REQUIRED") {
+		return DeletionPlan{}, domain.Failure("RESTORE_REPLAN_REQUIRED", "Genera y confirma un nuevo plan de eliminación en esta instalación.", 409)
+	}
 	if status.State == "failed" {
-		_, err = s.Database.Writer.ExecContext(ctx, "UPDATE entity_deletions SET execution_status='pending',execution_error='' WHERE id=? AND execution_status='failed'", id)
+		_, err = s.Database.Writer.ExecContext(ctx, "UPDATE entity_deletions SET execution_status='pending',execution_error='' WHERE id=? AND execution_status='failed' AND execution_error<>'RESTORE_REPLAN_REQUIRED'", id)
 		if err != nil {
 			return DeletionPlan{}, err
 		}

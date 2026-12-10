@@ -151,18 +151,27 @@ func (database *Database) RollbackEmpty(ctx context.Context) error {
 
 // Scratch creates an isolated schema on the same server for archive validation.
 // No credentials or destination license records enter the scratch schema.
-func (database *Database) Scratch(ctx context.Context) (*Database, func(), error) {
-	schema := "inspect_" + strings.ReplaceAll(domain.NewID(), "-", "")
-	scratch, err := openDatabase(ctx, database.dsn, schema)
-	if err != nil {
-		_, _ = database.Writer.ExecContext(ctx, "DROP SCHEMA IF EXISTS "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
-		return nil, nil, err
-	}
+func scratchSchema(operation string) string {
+	sum := sha256.Sum256([]byte(operation))
+	return fmt.Sprintf("inspect_%x", sum[:16])
+}
+func (database *Database) DropScratch(ctx context.Context, operation string) error {
+	_, err := database.Writer.ExecContext(ctx, "DROP SCHEMA IF EXISTS "+pgx.Identifier{scratchSchema(operation)}.Sanitize()+" CASCADE")
+	return err
+}
+func (database *Database) Scratch(ctx context.Context, operation string) (*Database, func(), error) {
+	scratch, err := openDatabase(ctx, database.dsn, scratchSchema(operation))
 	cleanup := func() {
-		_ = scratch.Close()
+		if scratch != nil {
+			_ = scratch.Close()
+		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, _ = database.Writer.ExecContext(cleanupCtx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+		_ = database.DropScratch(cleanupCtx, operation)
+	}
+	if err != nil {
+		cleanup()
+		return nil, nil, err
 	}
 	return scratch, cleanup, nil
 }

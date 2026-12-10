@@ -4,14 +4,15 @@ import { Notice } from './components';
 import { confirmAction, toast } from './feedback';
 
 interface RootSummary { id: string; library_id: string; source: 'linked' | 'managed'; path: string; status: string }
-interface Manifest { product: string; format: number; schema: number; build: string; kind: 'basic' | 'full'; created_at: string; tables: Record<string, number>; documents: number; physical_files: number; roots: RootSummary[]; entries: { name: string; size: number }[] }
-interface Operation { id: string; kind: string; state: string; stage: string; created_at: string; updated_at: string; bytes: number; error?: string; manifest?: Manifest; destination?: string; recovery_user?: string }
-const states: Record<string, string> = { running: 'En curso', complete: 'Completado', failed: 'Falló', interrupted: 'Interrumpido', inspecting: 'Inspeccionando', inspected: 'Inspeccionado', pending_restart: 'Pendiente de reinicio', applying: 'Aplicando', attention: 'Requiere atención', cancelled: 'Cancelado' };
+interface Manifest { product: string; format: number; schema: number; build: string; kind: 'basic' | 'full'; created_at: string; tables: Record<string, number>; documents: number; physical_files: number; roots: RootSummary[] }
+interface Operation { id: string; kind: string; state: string; stage: string; created_at: string; updated_at: string; bytes: number; error?: string; manifest?: Manifest; destination?: string; mappings?: Record<string, string>; recovery_user?: string }
+const states: Record<string, string> = { running: 'En curso', complete: 'Completado', failed: 'Falló', interrupted: 'Interrumpido', receiving: 'Recibiendo', inspecting: 'Inspeccionando', inspected: 'Inspeccionado', pending_restart: 'Pendiente de reinicio', applying: 'Aplicando', attention: 'Requiere atención', cancelled: 'Cancelado' };
 const size = (value: number) => value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(1)} GB` : value >= 1024 ** 2 ? `${(value / 1024 ** 2).toFixed(1)} MB` : `${Math.round(value / 1024)} KB`;
 
 export function Backups({ canBackup, canRestore }: { canBackup: boolean; canRestore: boolean }) {
   const [operations, setOperations] = useState<Operation[]>([]);
   const [preview, setPreview] = useState<Operation | null>(null);
+  const [pendingPreview, setPendingPreview] = useState<string | null>(null);
   const [kind, setKind] = useState<'basic' | 'full'>('basic');
   const [password, setPassword] = useState(''); const [restorePassword, setRestorePassword] = useState('');
   const [destination, setDestination] = useState(''); const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -23,12 +24,26 @@ export function Backups({ canBackup, canRestore }: { canBackup: boolean; canRest
     for (const item of response.items) {
       if (lastStates.current[item.id] === 'running' && item.state === 'complete') toast('Respaldo generado y disponible para descargar.');
       if (lastStates.current[item.id] === 'running' && item.state === 'failed') toast('La generación falló. Consulta el diagnóstico.', 'error');
+      if (lastStates.current[item.id] === 'inspecting' && item.state === 'inspected') toast('El paquete pasó la verificación. Ya puedes abrir la vista previa.');
+      if (lastStates.current[item.id] === 'inspecting' && item.state === 'failed') toast('La inspección falló. Consulta el diagnóstico.', 'error');
       if (lastStates.current[item.id] === 'pending_restart' && item.state === 'complete') toast('Restauración aplicada. Inicia sesión de nuevo.');
       lastStates.current[item.id] = item.state;
     }
     setOperations(response.items);
   }, []);
   useEffect(() => { void load().catch(cause => setError(message(cause))); const timer = window.setInterval(() => { void load().catch(() => {}); }, 4000); return () => window.clearInterval(timer); }, [load]);
+  useEffect(() => {
+    if (!pendingPreview) return;
+    const item = operations.find(operation => operation.id === pendingPreview);
+    if (!item || item.state === 'receiving' || item.state === 'inspecting') return;
+    setPendingPreview(null);
+    if (item.state === 'inspected') openPreview(item);
+  }, [operations, pendingPreview]);
+  function openPreview(item: Operation) {
+    setPreview(item);
+    setDestination(item.destination ?? '');
+    setMappings(item.mappings ?? {});
+  }
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('');
     try { await api('/backups', { method: 'POST', body: { kind, password } }); setPassword(''); toast('Respaldo iniciado. Puedes salir de esta pantalla y consultar el estado después.', 'info'); await load(); }
@@ -37,7 +52,14 @@ export function Backups({ canBackup, canRestore }: { canBackup: boolean; canRest
   async function inspect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const file = new FormData(form).get('file'); if (!(file instanceof File) || !file.size) return;
     setBusy(true); setError(''); setUploadProgress(0);
-    try { const result = await inspectBackup<Operation>(file, restorePassword, setUploadProgress); setPreview(result); setMappings({}); setRestorePassword(''); form.reset(); toast('El paquete pasó la verificación de estructura e integridad. Revisa las consecuencias antes de confirmar.', 'info'); await load(); }
+    try {
+      const result = await inspectBackup<Operation>(file, restorePassword, setUploadProgress);
+      setPendingPreview(result.id);
+      setRestorePassword('');
+      form.reset();
+      toast('Paquete recibido. Consulta el avance de la verificación en Operaciones recientes.', 'info');
+      await load();
+    }
     catch (cause) { setError(message(cause)); } finally { setBusy(false); setUploadProgress(null); }
   }
   async function schedule() {
@@ -48,10 +70,16 @@ export function Backups({ canBackup, canRestore }: { canBackup: boolean; canRest
     try { await api(`/restores/${preview.id}/confirm`, { method: 'POST', body: { destination, mappings: Object.fromEntries(Object.entries(mappings).filter(([, path]) => path.trim())), confirmation: 'RESTAURAR' } }); toast('Restauración programada. Reinicia el servicio AIDEX para aplicarla.', 'warning'); setPreview(null); await load(); }
     catch (cause) { setError(message(cause)); } finally { setBusy(false); }
   }
-  async function discard() {
-    if (!preview) return; setBusy(true);
-    try { await api(`/restores/${preview.id}/discard`, { method: 'POST' }); setPreview(null); toast('Vista previa descartada.', 'info'); await load(); }
-    catch (cause) { setError(message(cause)); } finally { setBusy(false); }
+  async function discard(id: string) {
+    setBusy(true);
+    try {
+      await api(`/restores/${id}/discard`, { method: 'POST' });
+      if (preview?.id === id) setPreview(null);
+      if (pendingPreview === id) setPendingPreview(null);
+      toast('Solicitud de descarte registrada.', 'info');
+      await load();
+    } catch (cause) { setError(message(cause)); }
+    finally { setBusy(false); }
   }
   async function cancel(id: string) { try { await api(`/backups/${id}/cancel`, { method: 'POST' }); toast('Cancelación solicitada.', 'info'); await load(); } catch (cause) { setError(message(cause)); } }
   async function retryRestore(id: string) { if (!await confirmAction('Reintentar restauración', 'Se volverá a validar el paquete y el destino. No se tocarán originales existentes.', 'Programar de nuevo')) return; try { await api(`/restores/${id}/retry`, { method: 'POST' }); toast('Restauración programada de nuevo. Reinicia AIDEX.', 'warning'); await load(); } catch (cause) { setError(message(cause)); } }
@@ -72,10 +100,10 @@ export function Backups({ canBackup, canRestore }: { canBackup: boolean; canRest
       <p className="muted">Las sumas de comprobación detectan daños, pero no prueban que el paquete provenga de una fuente confiable. Restaura solo respaldos cuyo origen conozcas.</p>
       {preview.manifest.kind === 'full' && <label className="form-grid">Directorio existente para archivos recuperados<input value={destination} onChange={event => setDestination(event.target.value)} placeholder="Ruta absoluta del equipo servidor" disabled={busy} /><small>AIDEX creará una carpeta nueva y aislada dentro de este directorio; no usará raíces documentales existentes.</small></label>}
       {(preview.manifest.roots ?? []).filter(root => root.source === 'linked' || preview.manifest?.kind === 'basic').length > 0 && <div className="form-grid"><h3>Rutas de documentos existentes</h3><p className="muted">Si la ruta original sigue accesible, déjala vacía. Si cambió de equipo o ubicación, indica la carpeta equivalente. AIDEX comprobará cada archivo y su huella antes de mostrarlo como disponible.</p>{(preview.manifest.roots ?? []).filter(root => root.source === 'linked' || preview.manifest?.kind === 'basic').map(root => <label key={root.id}>{root.source === 'linked' ? 'Vinculada' : 'Administrada'} · {root.path}<input value={mappings[root.id] ?? ''} onChange={event => setMappings(current => ({ ...current, [root.id]: event.target.value }))} placeholder="Nueva ruta absoluta (opcional)" disabled={busy} /></label>)}</div>}
-      <div className="actions"><button disabled={busy || preview.manifest.kind === 'full' && !destination.trim()} onClick={() => void schedule()}>Confirmar restauración</button><button className="secondary" disabled={busy} onClick={() => void discard()}>Descartar vista previa</button></div>
+      <div className="actions"><button disabled={busy || preview.manifest.kind === 'full' && !destination.trim()} onClick={() => void schedule()}>Confirmar restauración</button><button className="secondary" disabled={busy} onClick={() => void discard(preview.id)}>Descartar vista previa</button></div>
     </section>}
     <section className="card"><div className="section-heading"><h2>Operaciones recientes</h2><button className="secondary" onClick={() => void load()}>Actualizar</button></div>
-      {!operations.length ? <p className="muted">Aún no hay respaldos ni restauraciones.</p> : <div className="table-wrap"><table><thead><tr><th>Fecha</th><th>Operación</th><th>Estado</th><th>Detalle</th><th>Acciones</th></tr></thead><tbody>{operations.map(op => <tr key={op.id}><td>{formatDate(op.created_at)}</td><td>{op.kind === 'restore' ? 'Restauración' : op.kind === 'full' ? 'Respaldo completo' : 'Respaldo básico'}</td><td>{states[op.state] ?? op.state}</td><td>{op.stage}{op.error && <p className="backup-error">{op.error}</p>}{op.recovery_user && <p>Acceso de recuperación: <strong>{op.recovery_user}</strong> (contraseña actual del administrador que restauró)</p>}{op.state === 'complete' && op.kind !== 'restore' && <small>{size(op.bytes)}</small>}</td><td>{canBackup && op.state === 'complete' && op.kind !== 'restore' && <a href={`/api/v1/backups/${op.id}/download`} onClick={() => toast('Descarga preparada.', 'info')}>Descargar</a>}{canBackup && op.state === 'running' && <button className="secondary" onClick={() => void cancel(op.id)}>Cancelar</button>}{op.state === 'pending_restart' && <span>Reinicia AIDEX</span>}{canRestore && op.state === 'attention' && op.kind === 'restore' && <button className="secondary" onClick={() => void retryRestore(op.id)}>Reintentar</button>}</td></tr>)}</tbody></table></div>}
+      {!operations.length ? <p className="muted">Aún no hay respaldos ni restauraciones.</p> : <div className="table-wrap"><table><thead><tr><th>Fecha</th><th>Operación</th><th>Estado</th><th>Detalle</th><th>Acciones</th></tr></thead><tbody>{operations.map(op => <tr key={op.id}><td>{formatDate(op.created_at)}</td><td>{op.kind === 'restore' ? 'Restauración' : op.kind === 'full' ? 'Respaldo completo' : 'Respaldo básico'}</td><td>{states[op.state] ?? op.state}</td><td>{op.stage}{op.error && <p className="backup-error">{op.error}</p>}{op.recovery_user && <p>Acceso de recuperación: <strong>{op.recovery_user}</strong> (contraseña actual del administrador que restauró)</p>}{op.state === 'complete' && op.kind !== 'restore' && <small>{size(op.bytes)}</small>}</td><td>{canBackup && op.state === 'complete' && op.kind !== 'restore' && <a href={`/api/v1/backups/${op.id}/download`}>Descargar</a>}{canBackup && op.state === 'running' && <button className="secondary" onClick={() => void cancel(op.id)}>Cancelar</button>}{op.state === 'pending_restart' && <span>Reinicia AIDEX</span>}{canRestore && op.kind === 'restore' && op.manifest && (op.state === 'inspected' || op.state === 'attention') && <button className="secondary" onClick={() => openPreview(op)}>Revisar respaldo</button>}{canRestore && op.kind === 'restore' && ['inspecting', 'inspected', 'attention', 'failed', 'interrupted'].includes(op.state) && <button className="secondary" disabled={busy} onClick={() => void discard(op.id)}>{op.state === 'inspecting' ? 'Cancelar inspección' : 'Descartar'}</button>}{canRestore && op.state === 'attention' && op.kind === 'restore' && <button className="secondary" onClick={() => void retryRestore(op.id)}>Reintentar</button>}</td></tr>)}</tbody></table></div>}
     </section>
   </>;
 }
