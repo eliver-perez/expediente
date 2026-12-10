@@ -3,7 +3,7 @@
 | Etapa | Hallazgos | Estado |
 |---|---|---|
 | 1 de 5 | AID-01, AID-18, AID-19 | Correcciones verificadas en macOS. Pendiente la ejecución nativa en Windows y Ubuntu. |
-| 2 de 5 | Por incorporar | Pendiente |
+| 2 de 5 | AID-02, AID-03, AID-04, AID-12, AID-16, AID-17, AID-23, AID-24, AID-25 | Correcciones verificadas en macOS. Pendiente la ejecución nativa en Windows y Ubuntu. |
 | 3 de 5 | Por incorporar | Pendiente |
 | 4 de 5 | Por incorporar | Pendiente |
 | 5 de 5 | Por incorporar | Pendiente |
@@ -58,3 +58,97 @@ Pasaron los 12 casos dirigidos seleccionados y sus subcasos. Se usaron Go 1.27.1
 **Estado.** Corregido y verificado en macOS.
 
 **Validación pendiente.** En Windows, ejecutar los fallos de commit, reinicio y expulsión con un archivo de caché abierto en NTFS. En Ubuntu, repetir los casos de retención y caché, incluida la sincronización posterior a la retirada física. En ambos queda pendiente ejecutar de forma nativa la repetición con SQLSTATE `40001`.
+
+## Etapa 2 de 5
+
+Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL desechable 18.6 y datos sintéticos. Pasaron 22 casos dirigidos y sus subcasos, incluidas las regresiones de AID-01, AID-18 y AID-19. Pasaron la comprobación de tipos de la interfaz y la compilación cruzada para Windows amd64 y Linux amd64 y arm64. Los paquetes producidos usan el formato portable 1 y el esquema PostgreSQL de la etapa 1. Las correcciones quedaron en los commits `d040b11` y `484b2d8`. La prueba ZIP64 quedó en `b39e4c6`.
+
+### AID-02 · Autorización vigente para restaurar
+
+**Corrección.** La confirmación, la aplicación al reiniciar y la transacción de importación consultan la cuenta del administrador en el destino. Se exige que esté habilitada, conserve el rol de administrador de instalación y tenga el permiso efectivo de restaurar. La transacción bloquea las filas que respaldan esa autorización antes de obtener la credencial usada para el acceso de recuperación.
+
+**Archivos.** `internal/backups/{authorization,restore,import,audit_stage2_test}.go`.
+
+**Pruebas y resultado.** `TestAID02RestoreAuthorityRevalidated` comprobó una cuenta deshabilitada, un rol retirado, un permiso revocado y un administrador vigente. Las denegaciones dejaron intactos el destino y los usuarios. La comprobación dentro de la transacción rechazó los tres casos revocados.
+
+**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir la restauración programada y la revocación antes de reiniciar la cuenta del servicio.
+
+### AID-03 · Capacidad compatible del respaldo portable
+
+**Corrección.** El lector y el escritor del formato 1 comparten límites de paquete, expansión, inventario, manifiesto y tamaño de línea. Un respaldo pasa por el lector de producción, la comprobación de integridad y la importación de prueba en PostgreSQL antes de aparecer como completo. La verificación de un respaldo cifrado autentica el contenido sellado y lo contrasta con el ZIP generado. El historial de operaciones entrega un resumen sin repetir el inventario en cada consulta. La restauración completa publica hasta cuatro copias en paralelo y registra el avance según los archivos recuperados. El lector admite manifiestos históricos del formato 1 mayores de 4 MiB dentro de los límites actuales.
+
+**Archivos.** `internal/backups/{archive,service,inspect,import,recovery,restore,audit_stage2_test,zip64_test}.go`, `internal/libraries/publication.go` y `go.mod`.
+
+**Pruebas y resultado.** `TestAID03LargeRootInventoryRemainsRestorable` completó la generación, la inspección y la restauración con un manifiesto de 4 891 302 bytes, 4 001 raíces y dos archivos físicos. `TestAID03LargeManifestGenerationInspectionAndRestore` completó la generación, la inspección y la restauración de 32 002 archivos físicos con un manifiesto de 4 553 558 bytes en 9 minutos y 25 segundos. Se verificó la publicación paralela con el detector de carreras de Go en el caso de las 4 001 raíces. `TestAID03ZIP64InventoryCapacity` verificó 65 537 entradas en un solo ZIP64. La transferencia cifrada de tamaño menor se verificó con `TestBasicAndFullTransferNeverMoveLicenseOrOriginals`.
+
+**Estado.** Corrección aplicada al formato portable de AIDEX 1.0.0. En Windows y Ubuntu queda pendiente ejecutar ambos perfiles de inventario, incluido el caso de escala con `AIDEX_TEST_LARGE_BACKUP=1` y un plazo de prueba apropiado para las escrituras sincronizadas.
+
+### AID-04 · Correspondencia con la versión documental
+
+**Corrección.** Cada entrada administrada debe referirse a un documento vigente con ubicación administrada y corresponder al tamaño y SHA‑256 de su versión corriente. Las cargas privadas deben coincidir también con su ficha de carga. El restaurador vuelve a validar el contenido y la identidad local de los archivos publicados antes de importar.
+
+**Archivos.** `internal/backups/{restore,inspect,import,backup_test,audit_stage2_test}.go`.
+
+**Pruebas y resultado.** `TestAID04RestorationBindsDocumentAndUploadVersions` rechazó dos ZIP que pasaban la verificación interna del manifiesto. Uno indicaba un tamaño lógico incorrecto y el otro asociaba la carga privada con un SHA‑256 lógico distinto. El paquete correcto pasó.
+
+**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir las comprobaciones tras la publicación en NTFS y ext4.
+
+### AID-12 · Separación de raíces entre bibliotecas
+
+**Corrección.** La confirmación y la aplicación resuelven el conjunto de raíces, incluidas las rutas sin reasignar y las proyectadas dentro del nuevo destino administrado. Se comprueban las rutas canónicas, sus identidades y las de sus directorios ascendientes. Un solapamiento entre bibliotecas detiene la restauración antes de publicar documentos.
+
+**Archivos.** `internal/backups/{restore,restore_roots,audit_stage2_test}.go`.
+
+**Pruebas y resultado.** `TestAID12RestorePreflightRejectsOverlapAndAliases` aceptó raíces disjuntas y rechazó una raíz anidada y dos referencias al mismo directorio. `TestBasicRestoreMapsAndVerifiesPhysicalReferences` comprobó el recorrido completo de una reasignación válida.
+
+**Estado.** Corregido y verificado en macOS. Queda pendiente repetir el aislamiento con alias nativos de NTFS y montajes de Ubuntu.
+
+### AID-16 · Auditoría de respaldos y transferencias
+
+**Corrección.** La generación, recepción, confirmación y descarga registran la identidad de la solicitud, su procedencia observada y el agente del cliente. Un fallo de auditoría impide iniciar la generación o entregar el respaldo. La descarga distingue autorización, inicio y resultado. Si falla el registro del resultado después de la transferencia, el servicio conserva un diario local para conciliarlo al reiniciar. Los estados de generación e inspección incluyen su evento durable de éxito antes de ofrecer el resultado.
+
+**Archivos.** `internal/backups/{events,download,service,inspect,restore,import}.go` e `internal/httpapi/{backups,backup_audit_test}.go`.
+
+**Pruebas y resultado.** `TestAID16BackupAuditingIsRequiredAndCorrelated` forzó errores de PostgreSQL en generación y descarga. La descarga bloqueada entregó cero bytes del paquete. El resultado de una transferencia se recuperó tras reiniciar y mantuvo el identificador y la IP de la solicitud original.
+
+**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir la recuperación del diario y la correlación de solicitudes LAN en una instancia nativa.
+
+### AID-17 · Recuperación de temporales de inspección
+
+**Corrección.** La intención queda registrada antes de crear datos. El archivo recibido y la copia descifrada tienen nombres exclusivos e identidades registradas antes de escribir sus bytes. El reinicio reconcilia inspecciones incompletas, temporales de una restauración ya confirmada y esquemas de prueba asociados. Las inspecciones válidas permanecen disponibles. Las entradas históricas sin identidad comprobable y los archivos sustitutos se conservan para revisión.
+
+**Archivos.** `internal/backups/{staging,inspect,service,restore,audit_stage2_test}.go`, `internal/libraries/restore_identity.go` e `internal/storage/{database,space_unix,space_windows}.go`.
+
+**Pruebas y resultado.** `TestAID17RestartsCleanOnlyIdentifiedInspectionFiles` simuló cortes durante la recepción y la inspección, reconoció un commit ya aplicado con la licencia inactiva en el destino, retiró el esquema temporal y conservó una inspección válida y los archivos ajenos.
+
+**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu quedan pendientes las comprobaciones con cortes reales del proceso, sincronización y ACL bajo la cuenta del servicio.
+
+### AID-23 · Transferencias HTTP e inspección prolongada
+
+**Corrección.** La carga y descarga tienen plazos de inactividad que se renuevan al transferir bytes y un límite total de 72 horas. La recepción por `POST /api/v1/restores/inspect` devuelve HTTP 202 y el identificador tras guardar el paquete. El trabajador valida en segundo plano. La interfaz consulta el historial para continuar, cancelar o descartar la inspección. La aplicación de una restauración confirmada sigue ocurriendo al reiniciar, con las etapas guardadas en el historial.
+
+**Archivos.** `internal/httpapi/{backups,backup_audit_test}.go`, `internal/backups/{inspect,service,download}.go` y `web/src/{Backups.tsx,api.ts}`.
+
+**Pruebas y resultado.** `TestAID23SlowTransferAndAsynchronousInspection` usó un servidor HTTP real con plazos generales inferiores a las pausas de carga y descarga. Ambas transferencias terminaron. El cliente recibió el estado de inspección, consultó su resultado y descartó la vista previa.
+
+**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente probar una transferencia lenta por LAN y los plazos del proxy cuando exista.
+
+### AID-24 · Espacio necesario por volumen
+
+**Corrección.** La inspección contabiliza la recepción, el espacio simultáneo de descifrado y la expansión estimada de PostgreSQL, incluidos índices y WAL. El servicio limita a una las generaciones o inspecciones simultáneas y comprueba el espacio mientras escribe. La restauración suma los archivos administrados, las cargas privadas y el crecimiento lógico por volumen. Guarda el punto de recuperación y revalida el espacio antes de publicar. El cálculo descuenta definitivos y parciales propios comprobados por identidad durante un reintento. Las comprobaciones reflejan el espacio observado, con margen para la asignación en disco.
+
+**Archivos.** `internal/backups/{space,inspect,restore,service,recovery,import,audit_stage2_test,restore_partial_test}.go`, `internal/libraries/publication.go` e `internal/storage/{space_unix,space_windows}.go`.
+
+**Pruebas y resultado.** `TestAID24SpaceByVolumeBeforePublication` simuló un volumen de cargas lleno con espacio suficiente en el destino de los documentos. La restauración se detuvo antes de publicar. Se comprobó la suma de dos asignaciones en un mismo volumen, el espacio de PostgreSQL y la coexistencia del temporal cifrado y su copia de trabajo. La regresión `TestAID18InterruptedEntryAndIdenticalForeignFiles` acreditó espacio solo al parcial cuya identidad constaba en el registro.
+
+**Estado.** Corregido y verificado en macOS con volúmenes simulados. En Windows y Ubuntu queda pendiente repetir con volúmenes locales separados y cuotas reales.
+
+### AID-25 · Órdenes de eliminación procedentes de otro equipo
+
+**Corrección.** La importación convierte los planes del origen en registros históricos bloqueados para ejecución o reintento. Las órdenes concluidas conservan su evidencia y la limpieza asociada queda en revisión. Una nueva eliminación requiere generar y confirmar un nuevo plan local.
+
+**Archivos.** `internal/backups/{import,audit_stage2_test}.go` e `internal/libraries/deletion.go`.
+
+**Pruebas y resultado.** `TestAID25PortableDeletionEvidenceCannotRun` restauró órdenes pendientes, en ejecución, fallidas, sin confirmar y concluidas. Arrancó el trabajador y comprobó la conservación de los documentos y su evidencia.
+
+**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir el arranque nativo con órdenes históricas y validar la confirmación de un plan nuevo.
