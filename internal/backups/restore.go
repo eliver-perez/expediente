@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"gestor-documental/internal/domain"
 	"gestor-documental/internal/libraries"
 	"gestor-documental/internal/licensing"
 	"gestor-documental/internal/storage"
+	"golang.org/x/sync/errgroup"
 )
 
 var extensionPattern = regexp.MustCompile(`^\.[a-zA-Z0-9]{1,10}$`)
@@ -176,6 +178,13 @@ func (s *Service) ApplyPending(ctx context.Context, license *licensing.Client) e
 	}
 	for _, op := range list {
 		if op.State != "pending_restart" && op.State != "applying" {
+			continue
+		}
+		committed, err := s.reconcileCommitted(ctx, &op)
+		if err != nil {
+			return err
+		}
+		if committed {
 			continue
 		}
 		if err := activeLicense(ctx, license); err != nil {
@@ -347,7 +356,9 @@ func matchesVersion(entry Entry, file *restoreFile) bool {
 	return file != nil && file.CurrentVersion != "" && len(file.Hash) == 64 && entry.Size == file.Size && entry.SHA256 == file.Hash
 }
 
-func (s *Service) apply(ctx context.Context, op *Operation) error {
+// A previous commit requires bookkeeping and cleanup only. License checks
+// govern applying a restore, not reclaiming its already-consumed staging files.
+func (s *Service) reconcileCommitted(ctx context.Context, op *Operation) (bool, error) {
 	var recovered string
 	err := s.DB.Reader.QueryRowContext(ctx, "SELECT coalesce(details_json::jsonb #>> '{recovery_user}','') FROM audit_events WHERE event_type='backup.restore_committed' AND details_json::jsonb #>> '{operation_id}'=? ORDER BY occurred_at DESC LIMIT 1", op.ID).Scan(&recovered)
 	if err == nil {
@@ -357,20 +368,24 @@ func (s *Service) apply(ctx context.Context, op *Operation) error {
 		op.Stage = "Restauración aplicada"
 		op.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		if err = s.writeOperation(*op); err != nil {
-			return err
+			return true, err
 		}
 		if err = s.cleanRestoreFiles(*op); err != nil {
 			s.logAuditFailure(op.ID, err)
 		}
-		return nil
+		return true, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return false, err
+}
+
+func (s *Service) apply(ctx context.Context, op *Operation) error {
+	if _, _, err := restoreAuthority(ctx, s.DB.Reader, op.Actor, false); err != nil {
 		return err
 	}
-	if _, _, err = restoreAuthority(ctx, s.DB.Reader, op.Actor, false); err != nil {
-		return err
-	}
-	if err = s.audit(ctx, op.Actor, "backup.restore_started", map[string]any{"operation_id": op.ID}, op.Metadata); err != nil {
+	if err := s.audit(ctx, op.Actor, "backup.restore_started", map[string]any{"operation_id": op.ID}, op.Metadata); err != nil {
 		return err
 	}
 	pkg, err := s.stagedPackage(ctx, *op)
@@ -498,48 +513,54 @@ func (s *Service) prepareFiles(ctx context.Context, op *Operation, pkg *Package,
 			return err
 		}
 	}
-	copied := 0
+	// All entries have unique output paths and ownership records. Keep a
+	// small number of copies in flight so filesystem flushes can overlap.
+	group, copyCtx := errgroup.WithContext(ctx)
+	group.SetLimit(4)
+	var progress sync.Mutex
+	copied := int64(0)
 	for _, entry := range pkg.Manifest.Entries {
-		if err := ctx.Err(); err != nil {
-			return err
+		if copyCtx.Err() != nil {
+			break
 		}
-		if strings.HasPrefix(entry.Name, "files/") {
-			id := strings.TrimPrefix(entry.Name, "files/")
-			file := idx.files[id]
-			if file == nil {
-				return fmt.Errorf("physical file has no location")
+		prefix, id, _ := strings.Cut(entry.Name, "/")
+		if prefix != "files" && prefix != "uploads" {
+			continue
+		}
+		group.Go(func() error {
+			if err := copyCtx.Err(); err != nil {
+				return err
 			}
-			root := idx.roots[file.Root]
-			if root == nil || root.Source != "managed" {
-				return fmt.Errorf("physical file has no managed root")
+			var target string
+			var identity *string
+			if prefix == "files" {
+				file := idx.files[id]
+				file.Relative = restoredName(file)
+				file.NewPath = filepath.Join(idx.roots[file.Root].NewPath, file.Relative)
+				target, identity = file.NewPath, &file.Identity
+			} else {
+				upload := idx.uploads[id]
+				upload.NewLocator = restoredUploadName(op.ID, id)
+				target, identity = filepath.Join(s.Config.PrivateUploadDirectory(), upload.NewLocator), &upload.Identity
 			}
-			file.Relative = restoredName(file)
-			file.NewPath = filepath.Join(root.NewPath, file.Relative)
-			file.Identity, err = s.publishEntry(ctx, op.ID, pkg, file.NewPath, entry)
+			value, err := s.publishEntry(copyCtx, op.ID, pkg, target, entry)
 			if err != nil {
 				return err
 			}
-		} else if strings.HasPrefix(entry.Name, "uploads/") {
-			id := strings.TrimPrefix(entry.Name, "uploads/")
-			upload := idx.uploads[id]
-			if upload == nil {
-				return fmt.Errorf("upload entry has no row")
-			}
-			upload.NewLocator = restoredUploadName(op.ID, id)
-
-			upload.Identity, err = s.publishEntry(ctx, op.ID, pkg, filepath.Join(s.Config.PrivateUploadDirectory(), upload.NewLocator), entry)
-			if err != nil {
-				return err
-			}
-		}
-		if strings.HasPrefix(entry.Name, "files/") || strings.HasPrefix(entry.Name, "uploads/") {
+			*identity = value
+			progress.Lock()
+			defer progress.Unlock()
 			copied++
-			if copied%256 == 1 {
-				s.progress(op, fmt.Sprintf("Recuperando archivo %d de %d", copied, pkg.Manifest.PhysicalFiles), op.Bytes)
+			if copied%256 == 0 || copied == pkg.Manifest.PhysicalFiles {
+				s.progress(op, fmt.Sprintf("Archivos recuperados: %d de %d", copied, pkg.Manifest.PhysicalFiles), op.Bytes)
 			}
-		}
+			return nil
+		})
 	}
-	return nil
+	if err = group.Wait(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (s *Service) publishEntry(ctx context.Context, operation string, pkg *Package, target string, expected Entry) (string, error) {

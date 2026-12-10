@@ -154,20 +154,26 @@ func (s *Service) restoreSpace(ctx context.Context, op Operation, pkg *Package, 
 			default:
 				continue
 			}
+			size := uint64(entry.Size)
+			var reusable uint64
 			if expected := published[key{entry.Name, dir}]; expected != "" {
-				// Publication will re-check the bytes. Count only a final regular file
-				// with the identity already assigned to this operation on this path.
+				// Publication rechecks the hashes. Count only entries already
+				// assigned to this operation by the local identity journal.
 				root, e := os.OpenRoot(dir)
 				if e == nil {
-					id, e := libraries.RecoveryFileIdentity(root, name)
-					root.Close()
-					if e == nil && id == expected {
+					id, openErr := libraries.RecoveryFileIdentity(root, name)
+					if openErr == nil && id == expected {
+						root.Close()
 						continue
 					}
+					publication := libraries.FilePublication{Database: s.DB, Operation: op.ID, Entry: entry.Name, Size: entry.Size}
+					if partial, err := publication.RecoverablePartialSize(ctx, root); err == nil && partial > 0 {
+						reusable = uint64(partial)
+					}
+					root.Close()
 				}
 			}
-			size := uint64(entry.Size)
-			paths[dir] += size + size/5 + 4096
+			paths[dir] += size + size/5 + 4096 - reusable
 		}
 	}
 	needs := make([]diskNeed, 0, len(paths))

@@ -75,10 +75,24 @@ func TestAID18InterruptedEntryAndIdenticalForeignFiles(t *testing.T) {
 			if partial.id != journalID || partial.hash != fmt.Sprintf("%x", sha256.Sum256(payload[:7])) {
 				t.Fatal("wrong partial evidence", partial)
 			}
+			container, err := os.OpenRoot(dir)
+			must(err)
+			defer container.Close()
+			publication := libraries.FilePublication{Database: inst.db, Operation: operation, Entry: name, Size: expected.Size}
+			credit, err := publication.RecoverablePartialSize(ctx, container)
+			must(err)
+			if credit != 7 {
+				t.Fatal("owned partial not counted", credit)
+			}
 			must(os.Rename(path, path+".saved"))
 			// A foreign temporary can even have the complete expected payload.
 			must(os.WriteFile(path, payload, 0600))
 			foreign := snapshot(path)
+			credit, err = publication.RecoverablePartialSize(ctx, container)
+			must(err)
+			if credit != 0 {
+				t.Fatal("foreign partial counted", credit)
+			}
 			restarted, err := New(inst.db, inst.cfg)
 			must(err)
 			reader.RegisterDecompressor(zip.Store, io.NopCloser)

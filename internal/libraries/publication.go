@@ -327,3 +327,37 @@ func (p FilePublication) CleanPartial(ctx context.Context, parent *os.Root) erro
 	}
 	return syncManagedDirectory(stage)
 }
+
+// RecoverablePartialSize supplies space planning with the footprint of a
+// partial that this same publication can reuse or remove. Unknown entries
+// contribute no credit.
+func (p FilePublication) RecoverablePartialSize(ctx context.Context, parent *os.Root) (int64, error) {
+	record, err := p.record(ctx, parent)
+	if err != nil || record.name == "" {
+		return 0, err
+	}
+	stage, _, err := openStaging(parent, record.directory)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer stage.Close()
+	file, identity, err := cleanupFile(stage, record.name)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	if identity != record.identity {
+		return 0, nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return min(info.Size(), p.Size), nil
+}

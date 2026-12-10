@@ -409,7 +409,10 @@ func TestAID17RestartsCleanOnlyIdentifiedInspectionFiles(t *testing.T) {
 	if found {
 		t.Fatal("abandoned scratch schema survived")
 	}
-	mustBackup(t, restarted.apply(ctx, &committed))
+	d.identity.License.Options.DevelopmentBypass = false
+	mustBackup(t, restarted.ApplyPending(ctx, d.identity.License))
+	committed, err = restarted.Get(committed.ID)
+	mustBackup(t, err)
 	if committed.RecoveryUser != "recover-admin" {
 		t.Fatal(committed)
 	}
