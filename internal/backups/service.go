@@ -460,6 +460,9 @@ func exportTable(ctx context.Context, tx *sql.Tx, archive *zip.Writer, table str
 	quoted := make([]string, len(columns))
 	for i, column := range columns {
 		quoted[i] = "\"" + column + "\""
+		if table == "preview_settings" && column == "converter_path" {
+			quoted[i] = "''"
+		}
 	}
 	query := "SELECT " + strings.Join(quoted, ",") + " FROM \"" + table + "\""
 	if table == "audit_events" {

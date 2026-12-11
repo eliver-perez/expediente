@@ -20,6 +20,13 @@ case "$#:${1-}" in
     1:stop) aidex_stop_service;;
     1:restart) aidex_stop_service; aidex_start_configured;;
     2:port) aidex_change_port "$2";;
+    1:converter-auto|1:converter-office|1:converter-dev)
+        case "$1" in
+            converter-auto) program=auto;;
+            converter-office) program=/Applications/LibreOffice.app/Contents/MacOS/soffice;;
+            converter-dev) program=/Applications/LibreOfficeDev.app/Contents/MacOS/soffice;;
+        esac
+        /usr/bin/sudo -u "$ACCOUNT" "$BINARY" configure-converter --config "$CONFIG" --program "$program";;
     1:doctor) /usr/bin/sudo -u "$ACCOUNT" "$BINARY" doctor --config "$CONFIG";;
     1:setup-terminal)
         /usr/bin/sudo -u "$ACCOUNT" "$BINARY" doctor --config "$CONFIG" --sample-directory "$CODE/docs/pdf"

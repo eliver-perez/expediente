@@ -94,7 +94,7 @@ func (service *Service) advancedConfiguration(ctx context.Context, q storage.Que
 	if err != nil && err != sql.ErrNoRows {
 		return result, err
 	}
-	preview, previewError := previewSettings(ctx, q)
+	preview, previewError := service.previewSettings(ctx, q)
 	if previewError != nil {
 		return result, previewError
 	}
@@ -224,7 +224,7 @@ func markManualRoot(ctx context.Context, tx *sql.Tx, rootID string) error {
 }
 
 func (service *Service) libraryPreviewSettings(ctx context.Context, q storage.Querier, library string) (PreviewSettings, error) {
-	settings, err := previewSettings(ctx, q)
+	settings, err := service.previewSettings(ctx, q)
 	if err != nil {
 		return settings, err
 	}

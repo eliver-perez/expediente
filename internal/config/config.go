@@ -23,6 +23,10 @@ type Config struct {
 	Indexing             extraction.Options `json:"indexing"`
 	ListenAddress        string             `json:"listen_address"`
 	PublicURL            string             `json:"public_url"`
+	CustomHTTPS          *HTTPSProfile      `json:"custom_https,omitempty"`
+	ManagedCAFingerprint string             `json:"managed_ca_sha256,omitempty"`
+	ManagedDNSNames      []string           `json:"managed_dns_names,omitempty"`
+	PreviewConverter     string             `json:"preview_converter,omitempty"`
 	NetworkMode          string             `json:"network_mode,omitempty"`
 	StateDirectory       string             `json:"state_directory"`
 	UploadDirectory      string             `json:"upload_directory,omitempty"`
@@ -34,6 +38,16 @@ type Config struct {
 	LoginWindowMinutes   int                `json:"login_window_minutes"`
 	LoginIdentifierLimit int                `json:"login_identifier_limit"`
 	LoginIPLimit         int                `json:"login_ip_limit"`
+}
+
+// Provisioned in the private host configuration. The web API may activate the
+// profile but never receives certificate/key paths or editable proxy CIDRs.
+type HTTPSProfile struct {
+	ListenAddress  string   `json:"listen_address"`
+	PublicURL      string   `json:"public_url"`
+	Certificate    string   `json:"tls_certificate"`
+	PrivateKey     string   `json:"tls_private_key"`
+	TrustedProxies []string `json:"trusted_proxies"`
 }
 
 // Explicit, per-library browse boundaries, provisioned by the server administrator.
@@ -140,7 +154,7 @@ func (configuration Config) Validate() error {
 		return fmt.Errorf("listen_address must use an IP address")
 	}
 	publicURL, err := url.Parse(configuration.PublicURL)
-	if err != nil || publicURL.Host == "" || publicURL.User != nil || publicURL.Path != "" || publicURL.RawQuery != "" || publicURL.Fragment != "" {
+	if err != nil || publicURL.Host == "" || publicURL.User != nil || publicURL.Path != "" || publicURL.ForceQuery || publicURL.RawQuery != "" || publicURL.Fragment != "" {
 		return fmt.Errorf("public_url must be an origin without path or credentials")
 	}
 	if publicURL.Scheme != "https" {
@@ -149,12 +163,24 @@ func (configuration Config) Validate() error {
 		// retain their original HTTPS requirement and exact public origin.
 		explicitLAN := configuration.NetworkMode == "lan" && host == "0.0.0.0"
 		if publicURL.Scheme != "http" || (!listenIP.IsLoopback() && !explicitLAN) || (publicURL.Hostname() != "localhost" && (parseError != nil || !publicIP.IsLoopback())) {
-			return fmt.Errorf("LAN access requires HTTPS; HTTP is restricted to loopback")
+			return fmt.Errorf("HTTP en la red requiere la modalidad LAN explícita")
 		}
 	}
-	if configuration.NetworkMode != "" {
+	if len(configuration.ManagedDNSNames) > 32 {
+		return fmt.Errorf("demasiados nombres DNS de AIDEX")
+	}
+	for _, name := range configuration.ManagedDNSNames {
+		if !ValidDNSName(name) {
+			return fmt.Errorf("nombre DNS de AIDEX inválido")
+		}
+	}
+	if configuration.NetworkMode == "managed" {
+		if host != "0.0.0.0" || configuration.PublicURL != "https://127.0.0.1:"+port || len(configuration.ManagedCAFingerprint) != 64 || configuration.TLSCertificate != "" || configuration.TLSPrivateKey != "" || len(configuration.TrustedProxies) != 0 {
+			return fmt.Errorf("HTTPS administrado requiere la identidad local de AIDEX y su escucha IPv4")
+		}
+	} else if configuration.NetworkMode != "" {
 		if configuration.NetworkMode != "local" && configuration.NetworkMode != "lan" {
-			return fmt.Errorf("network_mode must be local or lan")
+			return fmt.Errorf("network_mode debe ser local, lan o managed")
 		}
 		expected := "127.0.0.1"
 		if configuration.NetworkMode == "lan" {
@@ -170,7 +196,7 @@ func (configuration Config) Validate() error {
 	if configuration.TLSCertificate != "" && publicURL.Scheme != "https" {
 		return fmt.Errorf("direct TLS requires an HTTPS public URL")
 	}
-	if publicURL.Scheme == "https" && configuration.TLSCertificate == "" && len(configuration.TrustedProxies) == 0 {
+	if publicURL.Scheme == "https" && configuration.NetworkMode != "managed" && configuration.TLSCertificate == "" && len(configuration.TrustedProxies) == 0 {
 		return fmt.Errorf("HTTPS requires direct TLS or explicit trusted proxy CIDRs")
 	}
 	for _, proxy := range configuration.TrustedProxies {
@@ -204,4 +230,21 @@ func (configuration Config) PrivateUploadDirectory() string {
 		return configuration.UploadDirectory
 	}
 	return filepath.Join(configuration.StateDirectory, "uploads")
+}
+
+func ValidDNSName(name string) bool {
+	if len(name) == 0 || len(name) > 253 || strings.Trim(name, "0123456789.") == "" {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }

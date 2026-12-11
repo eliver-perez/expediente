@@ -61,3 +61,31 @@ test('acceso local y LAN real, UUID en HTTP y vuelta a local', async ({ page }) 
     await expect(page.getByLabel('Modo de acceso')).toHaveValue('local');
   }
 });
+
+test('HTTPS administrado prepara una raíz y ofrece instrucciones offline', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByLabel('Usuario', { exact: true }).fill('admin-e2e');
+  await page.getByLabel('Contraseña', { exact: true }).fill('Browser-fixture-password-2026');
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await page.getByRole('link', { name: 'Ajustes', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Secciones de configuración' }).getByRole('link', { name: 'Acceso y red' }).click();
+  const mode = page.getByLabel('Modo de acceso');
+  await expect(mode.locator('option')).toHaveCount(4);
+  await mode.selectOption('custom');
+  await expect(page.getByText(/Prepara el perfil y reinicia/)).toBeVisible();
+  await mode.selectOption('managed');
+  await page.getByRole('button', { name: 'Preparar autoridad certificadora' }).click();
+  await expect(page.getByText(/^[0-9a-f]{64}$/)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Descargar AIDEX-CA.crt' })).toBeVisible();
+  await page.getByRole('button', { name: 'Instalar o retirar la confianza' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Certificado de confianza de AIDEX' });
+  for (const [platform, marker] of [['Windows', 'certmgr.msc'], ['macOS', 'Acceso a Llaveros'], ['Ubuntu', 'update-ca-certificates']]) {
+    await dialog.getByRole('tab', { name: platform, exact: true }).click();
+    await expect(dialog.getByRole('tabpanel', { name: platform })).toContainText(marker);
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Guardar servidor y conexión' })).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+});

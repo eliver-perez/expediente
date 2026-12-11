@@ -140,7 +140,7 @@ function Write-LauncherTarget {
 # can remain enabled in local mode: no LAN socket is listening in that mode.
 function Set-AidexFirewall {
     $Configuration = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($Configuration.network_mode -and $Configuration.network_mode -notin @('local', 'lan')) { return }
+    if ($Configuration.network_mode -and $Configuration.network_mode -notin @('local', 'lan', 'managed')) { return }
     $Address = [string]$Configuration.listen_address
     if ($Address -notmatch '^(127\.0\.0\.1|0\.0\.0\.0):([0-9]{1,5})$') { throw 'Dirección de AIDEX no válida para preparar la regla LAN.' }
     $Port = [int]$Matches[2]
@@ -343,7 +343,7 @@ try {
                     }
                     if (!$Ready) { throw "El servicio no respondió en el puerto $Port después de iniciar." }
                 }
-                Write-Host "AIDEX configurado en http://127.0.0.1:$Port. La regla propia del firewall fue actualizada."
+                Write-Host "Puerto TCP $Port configurado. La regla propia del firewall fue actualizada."
             } catch {
                 $Failure = $_
                 Write-Warning "El cambio no se completó: $Failure. Restaurando el puerto anterior."

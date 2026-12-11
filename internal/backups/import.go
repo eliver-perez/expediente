@@ -322,6 +322,9 @@ func importTable(ctx context.Context, tx *sql.Tx, pkg *Package, entry *zip.File,
 
 func normalizeRow(table string, row map[string]any, idx *restoreIndex, kind string) {
 	switch table {
+	case "preview_settings":
+		// Ignore executable selections in legacy packages.
+		row["converter_path"] = ""
 	case "storage_roots":
 		root := idx.roots[stringValue(row["id"])]
 		if root == nil {

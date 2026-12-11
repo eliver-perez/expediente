@@ -27,7 +27,7 @@ if [ "$1" = configure ]; then
             port=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8"))["listen_address"].rsplit(":",1)[1])' "$CONFIG")
             attempt=0
             while [ "$attempt" -lt 30 ]; do
-                if python3 -c 'import json,sys,urllib.request; sys.exit(0 if json.load(urllib.request.urlopen("http://127.0.0.1:%s/health/live"%sys.argv[1],timeout=1)).get("product")=="AIDEX" else 1)' "$port" >/dev/null 2>&1; then break; fi
+                if runuser -u "$ACCOUNT" -- "$BINARY" check-network --config "$CONFIG" >/dev/null 2>&1; then break; fi
                 attempt=$((attempt + 1))
                 sleep 1
             done

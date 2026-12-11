@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([ValidateSet('Start','Stop','Restart','Port','Setup')][string]$Operation,
+param([ValidateSet('Start','Stop','Restart','Port','Setup','Converter')][string]$Operation,
       [int]$Port = 0)
 
 $ErrorActionPreference = 'Stop'
@@ -184,7 +184,23 @@ if ($Operation) {
     try {
         $Principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
         if (!$Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Windows necesita autorizar esta operación.' }
-        if ($Operation -eq 'Setup') { Invoke-SetupWizard }
+        if ($Operation -eq 'Converter') {
+            $Picker = New-Object Windows.Forms.OpenFileDialog
+            $Picker.Title = 'Seleccionar LibreOffice del servidor'
+            $Picker.Filter = 'LibreOffice|soffice.com;soffice.exe'
+            $Picker.InitialDirectory = [Environment]::GetFolderPath('ProgramFiles')
+            try {
+                $Choice = [Windows.Forms.MessageBox]::Show('¿Seleccionar LibreOffice manualmente? Elige No para detección automática.', 'Conversor de AIDEX', 'YesNoCancel')
+                if ($Choice -eq 'Cancel') { exit 2 }
+                $Program = 'auto'
+                if ($Choice -eq 'Yes') {
+                    if ($Picker.ShowDialog() -ne 'OK') { exit 2 }
+                    $Program = $Picker.FileName
+                }
+                & $Server configure-converter --config (Join-Path $Data 'config.json') --program $Program --windows-service AIDEX
+                if ($LASTEXITCODE -ne 0) { throw 'Detén el servicio y selecciona una instalación protegida de LibreOffice.' }
+            } finally { $Picker.Dispose() }
+        } elseif ($Operation -eq 'Setup') { Invoke-SetupWizard }
         else { Invoke-Management $Operation $Port | Out-Null }
         exit 0
     } catch {
@@ -283,7 +299,8 @@ $MainActions.Margin = [Windows.Forms.Padding]::new(0, 12, 0, 0)
 $OpenButton = New-Button 'Abrir AIDEX' $true
 $SetupButton = New-Button 'Configuración inicial'
 $DiagnosticButton = New-Button 'Diagnóstico'
-$MainActions.Controls.AddRange(@($OpenButton, $SetupButton, $DiagnosticButton))
+$Converter = New-Button 'Conversor…'
+$MainActions.Controls.AddRange(@($OpenButton, $SetupButton, $DiagnosticButton, $Converter))
 $Body.Controls.Add($MainActions)
 $Feedback = New-Label 'Windows pide autorización para los cambios administrativos.'
 $Feedback.MaximumSize = [Drawing.Size]::new(570, 0)
@@ -311,6 +328,7 @@ function Update-Controls {
     }
     $Ready = $null -eq $script:Child
     $StartButton.Enabled = $Ready -and $State -eq 'Stopped'
+    $Converter.Enabled = $Ready -and $State -eq 'Stopped'
     $StopButton.Enabled = $Ready -and $State -eq 'Running'
     $RestartButton.Enabled = $StopButton.Enabled
     $OpenButton.Enabled = $Ready -and $State -eq 'Running'
@@ -336,6 +354,7 @@ function Start-Operation([string]$Action, [int]$SelectedPort = 0) {
     }
 }
 
+$Converter.Add_Click({ Start-Operation 'Converter' })
 $StartButton.Add_Click({ Start-Operation 'Start' })
 $StopButton.Add_Click({ Start-Operation 'Stop' })
 $RestartButton.Add_Click({ Start-Operation 'Restart' })

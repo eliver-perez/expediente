@@ -81,9 +81,7 @@ ya entregados no son recuperables.
 
 ## LAN, proxy y sistema operativo
 
-Escucha en loopback por defecto; interface/puerto/LAN explícitos. Producción LAN
-usa TLS directo o proxy con certificado del cliente/CA local confiable. Validar
-host/origin permitidos. En H2, `X-Forwarded-For` solo se interpreta si la conexión
+La escucha predeterminada se limita a loopback. HTTP LAN es una elección explícita. Se acepta el riesgo residual de exposición o alteración de credenciales, sesiones y documentos en el trayecto. Para cifrar las comunicaciones, AIDEX ofrece HTTPS administrado con una CA por instalación, TLS con certificados del cliente y terminación en un proxy autorizado. El servidor valida Host y Origin. En H2, `X-Forwarded-For` solo se interpreta si la conexión
 inmediata proviene de proxies configurados por CIDR, recorriendo la cadena de
 confianza; en otro caso se usa la IP del socket. `Forwarded` se ignora. El proxy
 confiable sobrescribe `X-Forwarded-Proto: https`. Documentar IPv4/IPv6, firewall y

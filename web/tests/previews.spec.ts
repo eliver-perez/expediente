@@ -9,7 +9,8 @@ test('vistas previas: configuración, error aislado, generación, reutilización
   await page.getByRole('button', { name: 'Entrar', exact: true }).click();
   await page.getByRole('link', { name: 'Ajustes', exact: true }).click(); await page.getByRole('navigation', { name: 'Secciones de configuración' }).getByRole('link', { name: 'Vistas previas y caché', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Vistas previas', exact: true })).toBeVisible();
-  await page.getByLabel('Ruta de LibreOffice (opcional)').fill(resolve('../missing-preview-converter'));
+  await expect(page.getByLabel('Ruta de LibreOffice (opcional)')).toHaveCount(0);
+  const available = (await (await page.request.get('/api/v1/system/previews')).json()).converter_available;
   await page.getByRole('button', { name: 'Guardar vistas previas', exact: true }).click();
   await expect(page.getByText('Configuración de vistas previas guardada.', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Bibliotecas', exact: true }).click();
@@ -33,16 +34,14 @@ test('vistas previas: configuración, error aislado, generación, reutilización
   await expect.poll(async () => (await (await page.request.get(`/api/v1/libraries/${library.id}/processing`)).json()).stats.processed).toBe(2);
   await page.getByRole('button', { name: 'Clasificar sample.docx', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('Falta LibreOffice', { exact: false })).toBeVisible({ timeout: 15000 });
-  await expect(dialog.locator('.retained-text pre')).toContainText('Documento sintético');
-  await page.screenshot({ path: 'test-results/v2-phase4-missing-converter.png', fullPage: true });
+  if (!available) {
+    await expect(dialog.getByText('Falta LibreOffice', { exact: false })).toBeVisible({ timeout: 15000 });
+    await expect(dialog.locator('.retained-text pre')).toContainText('Documento sintético');
+  }
   await dialog.getByRole('button', { name: 'Cerrar ficha' }).click();
-  await page.getByRole('link', { name: 'Ajustes', exact: true }).click(); await page.getByRole('navigation', { name: 'Secciones de configuración' }).getByRole('link', { name: 'Vistas previas y caché', exact: true }).click();
-  const program = process.env.AIDEX_TEST_LIBREOFFICE || '';
-  await page.getByLabel('Ruta de LibreOffice (opcional)').fill(program);
-  await page.getByRole('button', { name: 'Guardar vistas previas', exact: true }).click();
-  await expect(page.getByText('Configuración de vistas previas guardada.', { exact: true })).toBeVisible();
-  if (program) {
+  await page.getByRole('link', { name: 'Ajustes', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Secciones de configuración' }).getByRole('link', { name: 'Vistas previas y caché', exact: true }).click();
+  if (available) {
     await page.getByRole('link', { name: 'Bibliotecas', exact: true }).click();
     await page.getByRole('button', { name: /Previews fase 4.*Abrir biblioteca/ }).click();
     await page.getByRole('tab', { name: 'Cargas', exact: true }).click();

@@ -40,7 +40,7 @@ func (runtime *Runtime) previewWorker(ctx context.Context) {
 		}
 		if time.Since(lastCleanup) > time.Hour {
 			_ = service.Database.Write(ctx, func(tx *sql.Tx) error {
-				settings, err := previewSettings(ctx, tx)
+				settings, err := service.previewSettings(ctx, tx)
 				if err != nil {
 					return err
 				}
@@ -96,7 +96,7 @@ func (service *Service) claimPreview(ctx context.Context) (previewJob, PreviewSe
 	}
 	err := service.Database.Write(ctx, func(tx *sql.Tx) error {
 		var err error
-		settings, err = previewSettings(ctx, tx)
+		settings, err = service.previewSettings(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -141,7 +141,7 @@ func (service *Service) recoverPreviews(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE preview_cache SET status='queued',error_code='' WHERE status='generating'"); err != nil {
 			return err
 		}
-		settings, err := previewSettings(ctx, tx)
+		settings, err := service.previewSettings(ctx, tx)
 		if err != nil {
 			return err
 		}

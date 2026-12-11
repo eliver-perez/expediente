@@ -26,6 +26,7 @@ import (
 	"gestor-documental/internal/macoscontrol"
 	"gestor-documental/internal/maintenance"
 	"gestor-documental/internal/network"
+	"gestor-documental/internal/previews"
 	"gestor-documental/internal/storage"
 	"golang.org/x/term"
 )
@@ -58,6 +59,8 @@ func run(ctx context.Context, ready func()) error {
 	configurationPath := flags.String("config", "", "Archivo privado de configuración (por defecto, el del usuario)")
 	initialState := flags.String("state", "", "Directorio de datos (solo init)")
 	initialListen := flags.String("listen", "", "IP:puerto inicial (solo init; HTTP local)")
+	networkMode := flags.String("mode", "", "Modalidad de acceso para configure-network")
+	converter := flags.String("program", "", "Ruta protegida de LibreOffice o auto")
 	selectedPort := flags.Int("port", 0, "Puerto TCP para configure-port; requiere servicio detenido")
 	initialTools := flags.String("tools", "", "Directorio absoluto de herramientas PDF/OCR (solo init)")
 	initialTessdata := flags.String("tessdata", "", "Directorio absoluto de idiomas OCR (solo init)")
@@ -186,7 +189,7 @@ func run(ctx context.Context, ready func()) error {
 			return err
 		}
 	}
-	if command != "serve" && command != "doctor" && command != "check-state" && command != "configure-port" && command != "bootstrap-ready" && command != "bootstrap-status" && command != "bootstrap-ui" && command != "bootstrap" && command != "recover-admin" && command != "migrate" && command != "rollback-empty" && command != "recover-license" && command != "macos-document-roots" {
+	if command != "serve" && command != "doctor" && command != "check-state" && command != "configure-port" && command != "check-network" && command != "configure-converter" && command != "configure-network" && command != "bootstrap-ready" && command != "bootstrap-status" && command != "bootstrap-ui" && command != "bootstrap" && command != "recover-admin" && command != "migrate" && command != "rollback-empty" && command != "recover-license" && command != "macos-document-roots" {
 		return fmt.Errorf("comando no reconocido")
 	}
 	var configuration config.Config
@@ -198,6 +201,13 @@ func run(ctx context.Context, ready func()) error {
 	}
 	if err != nil {
 		return err
+	}
+	if command == "check-network" {
+		if err := network.CheckHealth(ctx, configuration); err != nil {
+			return err
+		}
+		fmt.Println(configuration.PublicURL)
+		return nil
 	}
 	if command == "doctor" {
 		return doctor(ctx, configuration, *samples)
@@ -218,6 +228,25 @@ func run(ctx context.Context, ready func()) error {
 		return err
 	}
 	defer unlock()
+	if command == "configure-network" {
+		_, err := network.ConfigureNetworkStopped(*configurationPath, *networkMode)
+		return err
+	}
+	if command == "configure-converter" {
+		configuration, err = config.Load(*configurationPath)
+		if err != nil {
+			return err
+		}
+		if *converter == "auto" {
+			configuration.PreviewConverter = ""
+		} else {
+			configuration.PreviewConverter = previews.Program(*converter)
+			if *converter == "" || configuration.PreviewConverter == "" {
+				return fmt.Errorf("selecciona una instalación protegida de LibreOffice o indica --program auto")
+			}
+		}
+		return config.Save(*configurationPath, configuration)
+	}
 	if command == "configure-port" {
 		if *selectedPort == 0 {
 			return fmt.Errorf("indica --port entre 1 y 65535")

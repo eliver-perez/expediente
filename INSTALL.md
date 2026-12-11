@@ -82,23 +82,48 @@ en una sola transacción únicamente si no hay bibliotecas, usuarios, sesiones,
 intentos, contadores ni auditoría. Si ya existen datos se niega sin alterar el
 esquema. No hay reversión destructiva automática.
 
-## HTTPS en LAN
+## Acceso local, LAN y HTTPS
 
-Editar config con el servicio detenido. Para TLS directo: `listen_address` igual
-a `0.0.0.0:8443`, `public_url` igual a `https://documental.cliente.local:8443`, y
-`tls_certificate`/`tls_private_key` con rutas absolutas al certificado y clave.
-Usar CA confiable para los navegadores LAN y firewall limitado a la red elegida.
-No se generan certificados ni se expone Internet público automáticamente.
+En **Ajustes → Acceso y red**, elige la modalidad y el puerto.
 
-Con proxy HTTPS: mantener Go en `127.0.0.1:8090`, configurar URL pública HTTPS y
-`trusted_proxies: ["127.0.0.1/32"]` (añadir `::1/128` solo si se utiliza). El proxy
-conserva Host público, **sobrescribe** `X-Forwarded-Proto: https` y anexa la IP
-observada a `X-Forwarded-For`. Go solo confía en CIDRs explícitos y recorre la cadena
-desde el salto inmediato. El encabezado `Forwarded` se ignora en H2.
+| Modalidad | Acceso y confianza |
+|---|---|
+| Acceso local | HTTP en la dirección de loopback IPv4 del servidor. |
+| Red local (LAN) | HTTP explícito en las interfaces IPv4. Las credenciales, cookies y documentos circulan sin cifrar. |
+| Red local segura (HTTPS) | AIDEX genera y renueva el certificado del servidor con una CA privada de la instalación. Funciona sin Internet. |
+| HTTPS personalizado | El administrador del servidor proporciona el certificado y la clave, o termina TLS en un proxy autorizado. |
 
-Cookie HTTPS: `__Host-documental-session`; HTTP loopback:
-`documental-local-session`. La URL del navegador debe coincidir con `public_url`,
-incluyendo puerto. Usar localhost en lugar de 127.0.0.1 requiere cambiar esa config.
+Para la red local segura, elige la modalidad y pulsa **Preparar autoridad certificadora**. Antes de guardar el cambio de red, descarga **AIDEX-CA.crt**, compara su huella SHA-256 con el valor `managed_ca_sha256` de la configuración privada consultada en el servidor y distribuye el certificado público a los clientes autorizados. La huella se calcula sobre el certificado DER. La acción **Instalar o retirar la confianza** contiene las instrucciones offline de Windows, macOS y Ubuntu. Incluye el navegador del servidor si se utiliza para abrir AIDEX. Después de guardar, abre una de las direcciones HTTPS mostradas e inicia sesión en el nuevo origen.
+
+El servicio autoriza las IPv4 descubiertas en sus interfaces, `127.0.0.1`, `localhost` y el nombre DNS válido del equipo. Para añadir alias, define `managed_dns_names` en la configuración privada con el servicio detenido y reinícialo. El administrador debe controlar la resolución de esos nombres. La selección de puertos y el alcance del firewall se mantienen. En Windows usa **Configurar servidor AIDEX** para cambiar el puerto de LAN y su regla.
+
+### Certificados del cliente o proxy
+
+Para ofrecer un perfil seleccionable en la web, añade el objeto `custom_https` a la configuración privada con el servicio detenido y reinicia AIDEX. Este ejemplo corresponde a TLS directo.
+
+```json
+"custom_https": {
+  "listen_address": "0.0.0.0:8443",
+  "public_url": "https://archivo.interno:8443",
+  "tls_certificate": "/ruta/privada/servidor-y-cadena.pem",
+  "tls_private_key": "/ruta/privada/servidor.key",
+  "trusted_proxies": []
+}
+```
+
+Usa rutas absolutas propias del servidor y concede lectura de la clave solo al servicio y a sus administradores. El certificado debe incluir el nombre o IP de la URL pública en el SAN. En un perfil de proxy, usa la escucha de backend, por ejemplo `127.0.0.1:8090`, la URL HTTPS del proxy, rutas de certificado y clave vacías y los CIDR de los proxies autorizados. El proxy debe conservar Host, sobrescribir `X-Forwarded-Proto` con `https` y añadir la IP observada a `X-Forwarded-For`. Para aplicar ese perfil, AIDEX verifica la cadena TLS del proxy con la confianza del servidor y comprueba un intercambio por `/health/live` hasta el puerto candidato. Las configuraciones personalizadas existentes con campos TLS/proxy en el nivel superior siguen funcionando.
+
+### Recuperación de red e identidad
+
+Con el servicio detenido, el administrador local puede recuperar el acceso explícitamente mediante `aidex-server configure-network --config RUTA --mode local`. En macOS y Ubuntu ejecuta los comandos de mantenimiento como la cuenta del servicio desde una sesión administrativa. En Windows utiliza una consola elevada. Reinicia AIDEX y revisa la configuración desde el servidor. El cambio conserva la CA. Una configuración HTTPS que falla al iniciar requiere intervención local.
+
+La identidad reside en `network-tls` dentro de `state_directory`. Para conservarla durante una reinstalación, preserva el estado privado, la configuración y sus permisos. Si existe una copia administrativa protegida de esa instalación, restaura el directorio y la huella correspondiente con AIDEX detenido. Ante pérdida irrecuperable, compromiso o caducidad, selecciona primero el acceso local, detén el servicio, aparta el directorio TLS anterior para su custodia y retira exclusivamente `managed_ca_sha256` del archivo privado. Inicia AIDEX en acceso local y prepara la nueva raíz. Comprueba la nueva huella por un canal independiente, sustituye la confianza en los clientes y habilita de nuevo HTTPS. Ante compromiso, retira la raíz anterior de inmediato.
+
+### LibreOffice y vistas previas
+
+Las opciones web controlan la caché y la generación. El administrador del servidor selecciona LibreOffice con el servicio detenido. En los Centros de Control de Windows y macOS utiliza **Conversor**. También puedes usar `aidex-server configure-converter --config RUTA --program auto`, o pasar la ruta completa de una instalación protegida. Reinicia el servicio para cargar el cambio.
+
+En Ubuntu se reconocen los lanzadores reales en `/usr/lib/libreoffice/program`, `/usr/lib64/libreoffice/program` y las instalaciones del proveedor en `/opt/libreoffice*/program`. En macOS se admiten LibreOffice y LibreOfficeDev instalados en Aplicaciones con propietario root. En Windows se comprueban `LibreOffice/program/soffice.com` y `soffice.exe` en las carpetas Program Files del sistema. Revisa los permisos de la instalación si un paquete legítimo no se detecta. Las selecciones históricas guardadas en PostgreSQL se ignoran. Los respaldos portables conservan los ajustes de caché y la instalación de destino conserva su propio conversor.
 
 Para recarga React durante desarrollo: ejecutar Go en puerto predeterminado y
 `npm --prefix web run dev`; abrir `http://127.0.0.1:5173`. Su proxy solo adapta el

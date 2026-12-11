@@ -491,6 +491,7 @@ button.library-card-main:focus-visible { outline: 3px solid #60aa94; outline-off
 .contract-dialog { width: min(960px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border: 1px solid var(--line); border-radius: 10px; color: var(--ink); padding: 20px; }
 .contract-dialog::backdrop { background: #0b2539aa; }
 .contract-dialog > header { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.contract-dialog [role="tabpanel"] pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .contract-dialog > .eula-text { max-height: min(65dvh, 720px); overflow: auto; }
 .legal-markdown { white-space: normal; overflow-wrap: anywhere; }
 .legal-markdown h2, .legal-markdown h3 { margin: 1.35em 0 .55em; line-height: 1.25; }

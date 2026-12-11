@@ -93,7 +93,7 @@ func TestConversionDeadlineKillsProgram(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	before := time.Now()
-	err := Convert(ctx, source, "docx", filepath.Join(directory, "preview.pdf"), program)
+	err := convertWithProgram(ctx, source, "docx", filepath.Join(directory, "preview.pdf"), program)
 	if err == nil || time.Since(before) > 3*time.Second {
 		t.Fatal("unbounded conversion", err)
 	}
@@ -189,5 +189,54 @@ func TestConversionStopsGrowingOutput(t *testing.T) {
 	err = Convert(ctx, source, "docx", filepath.Join(directory, "preview.pdf"), program)
 	if err == nil || err.Error() != "PREVIEW_SIZE_LIMIT" || time.Since(before) > 3*time.Second {
 		t.Fatal("growing output not stopped", err)
+	}
+}
+
+func TestAID06OfficePreviewPipeline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix conversion fixture")
+	}
+	for _, format := range []string{"docx", "xlsx"} {
+		t.Run(format, func(t *testing.T) {
+			dir := t.TempDir()
+			source := filepath.Join(dir, "original."+format)
+			original, err := os.ReadFile("../../testdata/documents/sample." + format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(source, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			// A controlled child checks the disposable source, profile and selected
+			// Office filter and returns a known PDF. Never launch a downloaded tool.
+			fixture := filepath.Join(dir, "converter")
+			filter := "pdf:writer_pdf_Export"
+			if format == "xlsx" {
+				filter = "pdf:calc_pdf_Export"
+			}
+			script := "#!/bin/sh\nset -eu\ntest -f profile/user/registrymodifications.xcu\ntest -f safe." + format + "\ntest \"$7\" = '" + filter + "'\n/bin/cp fixture.pdf safe.pdf\n"
+			if err = os.WriteFile(fixture, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			pdf, err := os.ReadFile("../../testdata/documents/native.pdf")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(dir, "fixture.pdf"), pdf, 0600); err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(dir, "preview.pdf")
+			if err = convertWithProgram(context.Background(), source, format, output, fixture); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(output)
+			if err != nil || !bytes.Equal(got, pdf) {
+				t.Fatal("wrong PDF", err)
+			}
+			got, err = os.ReadFile(source)
+			if err != nil || !bytes.Equal(got, original) {
+				t.Fatal("source changed", err)
+			}
+		})
 	}
 }

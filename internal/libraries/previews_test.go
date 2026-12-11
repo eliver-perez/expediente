@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -161,11 +160,9 @@ func TestPreviewInvalidationLimitsAndPolicy(t *testing.T) {
 	first, err := service.RequestPreview(ctx, admin, id, false, domain.RequestMetadata{})
 	requireNoError(t, err)
 	generateRequestedPreview(t, service)
-	// A converter upgrade invalidates representations even when the original is unchanged.
-	settings, err := service.PreviewSettings(ctx)
+	// Simulate a cached representation produced by an earlier converter version.
+	_, err = service.Database.Writer.Exec("UPDATE preview_cache SET generator_version='previous-version' WHERE id=?", first.ID)
 	requireNoError(t, err)
-	settings.ConverterPath = filepath.Join(t.TempDir(), "different-converter")
-	requireNoError(t, service.ConfigurePreviews(ctx, admin, settings, domain.RequestMetadata{}))
 	state, err := service.Preview(ctx, admin, id)
 	requireNoError(t, err)
 	if state.State != "obsolete" {
@@ -174,7 +171,7 @@ func TestPreviewInvalidationLimitsAndPolicy(t *testing.T) {
 	if _, _, err = service.OpenPreview(ctx, admin, id, first.ID, domain.RequestMetadata{}); err == nil {
 		t.Fatal("old generator accepted")
 	}
-	settings, err = service.PreviewSettings(ctx)
+	settings, err := service.PreviewSettings(ctx)
 	requireNoError(t, err)
 	settings.Enabled = false
 	requireNoError(t, service.ConfigurePreviews(ctx, admin, settings, domain.RequestMetadata{}))

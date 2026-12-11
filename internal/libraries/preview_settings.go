@@ -17,26 +17,27 @@ type PreviewSettings struct {
 	MaximumIdleDays  int    `json:"maximum_idle_days"`
 	MaximumSourceMB  int    `json:"maximum_source_mb"`
 	AutomaticCleanup bool   `json:"automatic_cleanup"`
-	ConverterPath    string `json:"converter_path"`
+	ConverterPath    string `json:"-"`
 	Revision         int64  `json:"revision"`
 	UsedBytes        int64  `json:"used_bytes"`
 	Entries          int    `json:"entries"`
 }
 
-func previewSettings(ctx context.Context, query storage.Querier) (PreviewSettings, error) {
+func (service *Service) previewSettings(ctx context.Context, query storage.Querier) (PreviewSettings, error) {
 	var settings PreviewSettings
-	err := query.QueryRowContext(ctx, `SELECT enabled,maximum_cache_mb,maximum_idle_days,maximum_source_mb,automatic_cleanup,converter_path,revision,(SELECT coalesce(sum(size_bytes),0) FROM preview_cache),(SELECT count(*) FROM preview_cache WHERE status='ready') FROM preview_settings WHERE singleton=1`).Scan(&settings.Enabled, &settings.MaximumCacheMB, &settings.MaximumIdleDays, &settings.MaximumSourceMB, &settings.AutomaticCleanup, &settings.ConverterPath, &settings.Revision, &settings.UsedBytes, &settings.Entries)
+	err := query.QueryRowContext(ctx, `SELECT enabled,maximum_cache_mb,maximum_idle_days,maximum_source_mb,automatic_cleanup,revision,(SELECT coalesce(sum(size_bytes),0) FROM preview_cache),(SELECT count(*) FROM preview_cache WHERE status='ready') FROM preview_settings WHERE singleton=1`).Scan(&settings.Enabled, &settings.MaximumCacheMB, &settings.MaximumIdleDays, &settings.MaximumSourceMB, &settings.AutomaticCleanup, &settings.Revision, &settings.UsedBytes, &settings.Entries)
+	settings.ConverterPath = service.Identity.Config.PreviewConverter
 	return settings, err
 }
 func (service *Service) PreviewSettings(ctx context.Context) (PreviewSettings, error) {
-	return previewSettings(ctx, service.Database.Reader)
+	return service.previewSettings(ctx, service.Database.Reader)
 }
 func (service *Service) ConfigurePreviews(ctx context.Context, principal domain.Principal, settings PreviewSettings, metadata domain.RequestMetadata) error {
-	if settings.MaximumCacheMB < 1 || settings.MaximumCacheMB > 20480 || settings.MaximumIdleDays < 1 || settings.MaximumIdleDays > 365 || settings.MaximumSourceMB < 1 || settings.MaximumSourceMB > 512 || (settings.ConverterPath != "" && !filepath.IsAbs(settings.ConverterPath)) {
-		return invalid("Comprueba los límites de caché, antigüedad y tamaño; la ruta del conversor debe ser absoluta.")
+	if settings.MaximumCacheMB < 1 || settings.MaximumCacheMB > 20480 || settings.MaximumIdleDays < 1 || settings.MaximumIdleDays > 365 || settings.MaximumSourceMB < 1 || settings.MaximumSourceMB > 512 {
+		return invalid("Comprueba los límites de caché, antigüedad y tamaño.")
 	}
 	err := service.Identity.AuthorizedWrite(ctx, principal, "system.configure", func(tx *sql.Tx, current domain.Principal) error {
-		result, err := tx.ExecContext(ctx, `UPDATE preview_settings SET enabled=?,maximum_cache_mb=?,maximum_idle_days=?,maximum_source_mb=?,automatic_cleanup=?,converter_path=?,revision=revision+1 WHERE singleton=1 AND revision=?`, settings.Enabled, settings.MaximumCacheMB, settings.MaximumIdleDays, settings.MaximumSourceMB, settings.AutomaticCleanup, settings.ConverterPath, settings.Revision)
+		result, err := tx.ExecContext(ctx, `UPDATE preview_settings SET enabled=?,maximum_cache_mb=?,maximum_idle_days=?,maximum_source_mb=?,automatic_cleanup=?,converter_path='',revision=revision+1 WHERE singleton=1 AND revision=?`, settings.Enabled, settings.MaximumCacheMB, settings.MaximumIdleDays, settings.MaximumSourceMB, settings.AutomaticCleanup, settings.Revision)
 		if err != nil {
 			return err
 		}

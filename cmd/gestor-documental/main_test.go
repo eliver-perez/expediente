@@ -77,3 +77,47 @@ func TestInstallerCheckStateDoesNotOpenDatabaseAndRequiresExclusiveLock(t *testi
 		t.Fatal("preflight accepted an in-use state")
 	}
 }
+
+func TestAID06LocalConverterCommand(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	if err = config.InitializeWith(path, func(c *config.Config) { c.PreviewConverter = "previous-local-choice" }); err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Args
+	t.Cleanup(func() { os.Args = previous })
+	runSelection := func(program string) error {
+		os.Args = []string{"aidex-server", "configure-converter", "--config", path, "--program", program}
+		return run(context.Background(), func() {})
+	}
+	c, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := storage.LockState(c.StateDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runSelection("auto")
+	_ = unlock()
+	if err == nil {
+		t.Fatal("changed selection while service held lock")
+	}
+	if runSelection(filepath.Join(dir, "soffice")) == nil {
+		t.Fatal("unapproved selection persisted")
+	}
+	c, err = config.Load(path)
+	if err != nil || c.PreviewConverter != "previous-local-choice" {
+		t.Fatal("previous choice lost", err)
+	}
+	if err = runSelection("auto"); err != nil {
+		t.Fatal(err)
+	}
+	c, err = config.Load(path)
+	if err != nil || c.PreviewConverter != "" {
+		t.Fatal("auto detection not enabled", err)
+	}
+}

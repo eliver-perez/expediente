@@ -37,6 +37,7 @@ type Server struct {
 	configuration    config.Config
 	logger           *slog.Logger
 	publicHost       string
+	defaultPort      string
 	secure           bool
 	trustedProxies   []netip.Prefix
 	network          *network.Service
@@ -58,6 +59,10 @@ func (server *Server) WithNetwork(service *network.Service) *Server {
 func New(service *identity.Service, configuration config.Config, logger *slog.Logger) *Server {
 	publicURL, _ := url.Parse(configuration.PublicURL)
 	server := &Server{libraries: libraries.New(service), identity: service, configuration: configuration, logger: logger, publicHost: publicURL.Host, secure: publicURL.Scheme == "https", folderAuth: make(map[string]*folderAuthorization)}
+	server.defaultPort = ":80"
+	if server.secure {
+		server.defaultPort = ":443"
+	}
 	for _, cidr := range configuration.TrustedProxies {
 		prefix, err := netip.ParsePrefix(cidr)
 		if err == nil {
@@ -137,6 +142,8 @@ func (server *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/system/files", server.protected("system.configure", licensing.WriteDocuments, server.fileConfiguration))
 	mux.HandleFunc("PUT /api/v1/system/processing", server.protected("system.configure", licensing.WriteDocuments, server.processingConfiguration))
 	mux.HandleFunc("GET /api/v1/system/network", server.protected("system.configure", licensing.ReadDocuments, server.networkConfiguration))
+	mux.HandleFunc("POST /api/v1/system/network/authority", server.protected("system.configure", licensing.WriteDocuments, server.prepareNetworkCA))
+	mux.HandleFunc("GET /api/v1/system/network/AIDEX-CA.crt", server.protected("system.configure", licensing.ReadDocuments, server.downloadNetworkCA))
 	mux.HandleFunc("PUT /api/v1/system/network", server.protected("system.configure", licensing.WriteDocuments, server.networkConfiguration))
 	mux.HandleFunc("/api/", func(writer http.ResponseWriter, request *http.Request) {
 		server.fail(writer, request, domain.Failure("NOT_FOUND", "No se encontró el endpoint.", 404))
@@ -218,8 +225,10 @@ func (server *Server) boundary(next http.Handler) http.Handler {
 				server.fail(writer, request, domain.Failure("HTTP_PANIC", "No se pudo completar la operación.", 500))
 			}
 		}()
-		allowedHost := request.Host == server.publicHost
-		if server.configuration.NetworkMode == "lan" {
+		allowedHost := matchesAuthority(request.Host, server.publicHost, server.defaultPort)
+		if server.configuration.NetworkMode == "managed" {
+			allowedHost = network.AllowsManagedHost(request.Host, server.configuration)
+		} else if server.configuration.NetworkMode == "lan" {
 			allowedHost = network.AllowsHost(request.Host, server.configuration.ListenAddress)
 		}
 		if !allowedHost {
@@ -232,6 +241,10 @@ func (server *Server) boundary(next http.Handler) http.Handler {
 			server.fail(writer, request, domain.Failure("NETWORK_LOCAL_ONLY", "AIDEX solo permite acceso desde este equipo.", 403))
 			return
 		}
+		if server.network != nil && server.network.RequiresHTTPS() && !server.secure {
+			server.fail(writer, request, domain.Failure("HTTPS_REQUIRED", "Se requiere HTTPS.", 403))
+			return
+		}
 		if server.secure && request.TLS == nil && (!server.isTrusted(remoteAddress(request)) || request.Header.Get("X-Forwarded-Proto") != "https") {
 			server.fail(writer, request, domain.Failure("HTTPS_REQUIRED", "Se requiere una conexión HTTPS.", 403))
 			return
@@ -239,10 +252,14 @@ func (server *Server) boundary(next http.Handler) http.Handler {
 		localFolderHandoff := localOnly(request) && (((runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.HasPrefix(request.URL.Path, "/api/v1/local-folder-authorizations/")) || strings.HasPrefix(request.URL.Path, "/api/v1/folder-selections/"))
 		if request.Method != "GET" && request.Method != "HEAD" && !localFolderHandoff {
 			expectedOrigin := server.configuration.PublicURL
-			if server.configuration.NetworkMode == "lan" {
+			if server.configuration.NetworkMode == "managed" {
+				expectedOrigin = "https://" + request.Host
+			} else if server.configuration.NetworkMode == "lan" {
 				expectedOrigin = "http://" + request.Host
 			}
-			if request.Header.Get("Origin") != expectedOrigin {
+			scheme, expectedHost, _ := strings.Cut(expectedOrigin, "://")
+			originHost, hasScheme := strings.CutPrefix(request.Header.Get("Origin"), scheme+"://")
+			if !hasScheme || !matchesAuthority(originHost, expectedHost, server.defaultPort) {
 				server.fail(writer, request, domain.Failure("CSRF_INVALID", "Origen no permitido.", 403))
 				return
 			}
@@ -253,6 +270,18 @@ func (server *Server) boundary(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(writer, request)
 	})
+}
+
+// Browsers omit a scheme's default port. Derive equivalent spellings only
+// from the authorized authority, never by trimming an untrusted Host/Origin.
+func matchesAuthority(actual, expected, defaultPort string) bool {
+	if actual == expected {
+		return true
+	}
+	if _, port, err := net.SplitHostPort(expected); err == nil {
+		return ":"+port == defaultPort && actual == strings.TrimSuffix(expected, defaultPort)
+	}
+	return actual == expected+defaultPort
 }
 
 func remoteAddress(request *http.Request) netip.Addr {

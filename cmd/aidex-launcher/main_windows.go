@@ -80,7 +80,7 @@ func main() {
 func controlOperation(input []string) ([]string, bool) {
 	if len(input) == 1 {
 		switch input[0] {
-		case "Start", "Stop", "Restart", "Setup":
+		case "Start", "Stop", "Restart", "Setup", "Converter":
 			return []string{"-Operation", input[0]}, true
 		}
 	}

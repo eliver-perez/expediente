@@ -11,6 +11,7 @@ final class ControlCenter: NSObject, NSApplicationDelegate {
     private let stop = NSButton(title: "Detener", target: nil, action: nil)
     private let restart = NSButton(title: "Reiniciar", target: nil, action: nil)
     private let changePort = NSButton(title: "Cambiar puerto…", target: nil, action: nil)
+    private let converter = NSButton(title: "Conversor…", target: nil, action: nil)
     private let diagnose = NSButton(title: "Diagnóstico…", target: nil, action: nil)
     private let browser = NSButton(title: "Abrir AIDEX", target: nil, action: nil)
     private let setup = NSButton(title: "Crear administrador inicial…", target: nil, action: nil)
@@ -64,7 +65,7 @@ final class ControlCenter: NSObject, NSApplicationDelegate {
             statusRow("Servicio AIDEX", service),
             row([start, stop, restart]),
             statusRow("Servidor de base de datos", database),
-            row([port, changePort]),
+            row([port, changePort, converter]),
             divider,
             row([browser, diagnose, setup]),
             feedback
@@ -92,7 +93,7 @@ final class ControlCenter: NSObject, NSApplicationDelegate {
             divider.widthAnchor.constraint(equalTo: body.widthAnchor)
         ])
         for (button, action) in [
-            (start, #selector(startService)), (stop, #selector(stopService)),
+            (converter, #selector(editConverter)), (start, #selector(startService)), (stop, #selector(stopService)),
             (restart, #selector(restartService)), (changePort, #selector(editPort)),
             (browser, #selector(openBrowser)), (diagnose, #selector(showDiagnostics)),
             (setup, #selector(createAdministrator))
@@ -138,6 +139,7 @@ final class ControlCenter: NSObject, NSApplicationDelegate {
         restart.isEnabled = !busy && active
         changePort.isEnabled = !busy && status.endpoint != nil && status.service != .unavailable
         browser.isEnabled = !busy && status.service == .running && status.endpoint != nil
+        converter.isEnabled = !busy && status.service == .stopped
         diagnose.isEnabled = !busy
         setup.isEnabled = !busy && status.service == .stopped && status.setup == "required"
     }
@@ -193,6 +195,20 @@ final class ControlCenter: NSObject, NSApplicationDelegate {
     @objc private func showDiagnostics() { perform("doctor", progress: "Comprobando la configuración y las herramientas locales…") }
     @objc private func openBrowser() {
         if let url = status.endpoint?.url { NSWorkspace.shared.open(url) }
+    }
+
+    @objc private func editConverter() {
+        let alert = NSAlert()
+        alert.messageText = "Conversor de Word y Excel"
+        alert.informativeText = "Selecciona una instalación de LibreOffice protegida del servidor."
+        let choices = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        choices.addItems(withTitles: ["Detección automática", "LibreOffice", "LibreOfficeDev"])
+        alert.accessoryView = choices
+        alert.addButton(withTitle: "Guardar")
+        alert.addButton(withTitle: "Cancelar")
+        if alert.runModal() == .alertFirstButtonReturn {
+            perform(["converter-auto", "converter-office", "converter-dev"][choices.indexOfSelectedItem], progress: "Configurando LibreOffice…")
+        }
     }
 
     @objc private func editPort() {

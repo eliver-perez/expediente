@@ -114,6 +114,13 @@ aidex_health_url() {
 aidex_wait_service() {
     local attempt health
     health=$(aidex_health_url)
+    if [ "$(/usr/bin/plutil -extract network_mode raw -o - "$CONFIG" 2>/dev/null || true)" = managed ]; then
+        for ((attempt=0; attempt<30; attempt++)); do
+            /usr/bin/sudo -u "$ACCOUNT" "$BINARY" check-network --config "$CONFIG" >/dev/null 2>&1 && return 0
+            /bin/sleep 1
+        done
+        return 1
+    fi
     for ((attempt=0; attempt<30; attempt++)); do
         if /usr/bin/curl --noproxy '*' -kfsS --connect-timeout 1 --max-time 2 "$health/health/live" 2>/dev/null |
             /usr/bin/grep -q '"product":"AIDEX"'; then

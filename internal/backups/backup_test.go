@@ -280,6 +280,8 @@ func TestBasicAndFullTransferNeverMoveLicenseOrOriginals(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := installation(t, "target")
+	sourceTLS := stage4LocalIdentity(t, source)
+	targetTLS := stage4LocalIdentity(t, dest)
 	targetJWS := offlinePerpetual(t, dest)
 	if _, err = dest.db.Writer.Exec("INSERT INTO eula_acceptances(id,installation_id,user_id,version,text_sha256,accepted_at) VALUES('local-acceptance','local-installation',?,'1.0.0','local-hash',?)", dest.admin, domain.Timestamp(time.Now())); err != nil {
 		t.Fatal(err)
@@ -331,6 +333,7 @@ func TestBasicAndFullTransferNeverMoveLicenseOrOriginals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			assertNoStage4Identity(t, stage, sourceTLS)
 			if stage.Files["tables/license_state.jsonl"] != nil || stage.Files["tables/sessions.jsonl"] != nil {
 				t.Fatal("security state exported")
 			}
@@ -367,6 +370,7 @@ func TestBasicAndFullTransferNeverMoveLicenseOrOriginals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			targetTLS.assertPreserved(t, dest)
 			if result.State != "complete" {
 				t.Fatalf("restore failed: %+v", result)
 			}

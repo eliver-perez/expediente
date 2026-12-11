@@ -1,8 +1,10 @@
 package network
 
 import (
+	"gestor-documental/internal/config"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -69,7 +71,10 @@ func interfaces(port string) ([]Interface, error) {
 func AllowsHost(host, listenAddress string) bool {
 	address, port, err := net.SplitHostPort(host)
 	_, expectedPort, _ := net.SplitHostPort(listenAddress)
-	if err != nil || port != expectedPort {
+	if err != nil {
+		address, port = host, "80"
+	}
+	if port != expectedPort {
 		return false
 	}
 	if address == "127.0.0.1" {
@@ -89,4 +94,18 @@ func AllowsHost(host, listenAddress string) bool {
 		}
 	}
 	return false
+}
+
+func AllowsManagedHost(host string, c config.Config) bool {
+	address, port, err := net.SplitHostPort(host)
+	if err != nil {
+		// Browsers omit the default HTTPS port in Host and Origin.
+		address, port = host, "443"
+	}
+	_, expected, _ := net.SplitHostPort(c.ListenAddress)
+	if port != expected {
+		return false
+	}
+	names, err := managedNames(c)
+	return err == nil && slices.Contains(names, strings.ToLower(address))
 }

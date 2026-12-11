@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -24,34 +23,6 @@ const MaximumOutput = 64 << 20
 
 func Failure(code string) error {
 	return domain.Failure(code, "No fue posible generar una vista previa. El archivo original continúa disponible.", 409)
-}
-func Program(configured string) string {
-	if configured != "" {
-		return configured
-	}
-	candidates := []string{}
-	switch runtime.GOOS {
-	case "darwin":
-		candidates = []string{"/Applications/LibreOffice.app/Contents/MacOS/soffice"}
-	case "windows":
-		for _, base := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramW6432")} {
-			if base != "" {
-				candidates = append(candidates, filepath.Join(base, "LibreOffice", "program", "soffice.com"))
-			}
-		}
-	}
-	if path, err := exec.LookPath("libreoffice"); err == nil {
-		candidates = append(candidates, path)
-	}
-	if path, err := exec.LookPath("soffice"); err == nil {
-		candidates = append(candidates, path)
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
-			return candidate
-		}
-	}
-	return ""
 }
 
 // Include the installation fingerprint: replacing/upgrading the converter makes
@@ -90,9 +61,13 @@ func Convert(ctx context.Context, source, format, output, configured string) err
 		return Failure("PREVIEW_UNSUPPORTED")
 	}
 	program := Program(configured)
-	if !Available(configured) {
+	if program == "" {
 		return Failure("PREVIEW_CONVERTER_MISSING")
 	}
+	return convertWithProgram(ctx, source, format, output, program)
+}
+
+func convertWithProgram(ctx context.Context, source, format, output, program string) error {
 	file, err := os.Open(source)
 	if err != nil {
 		return err
