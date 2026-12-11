@@ -69,6 +69,9 @@ func run() error {
 		return err
 	}
 	configuration := config.Defaults(directory)
+	if os.Getenv("AIDEX_E2E_SHORT_IDLE") == "1" {
+		configuration.SessionIdleMinutes = 1
+	}
 	configuration.License.ServerURL = licenseServer.URL
 	configuration.License.DevelopmentCAFile = certificate
 	configuration.License.TrustedKeys = []licensing.TrustKey{licensefixture.TrustKey()}

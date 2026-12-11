@@ -16,7 +16,10 @@ export interface LicenseStatus extends LicenseSummary {
   pending_operations: { request_id: string; action: string; created_at: string }[];
 }
 interface Artifact { id: string; direction: string; action: string; request_id: string; created_at: string; sha256: string }
-export const licenseStates: Record<string, string> = { active: 'Activa', grace: 'En periodo de tolerancia', expired: 'Vencida · solo lectura', revoked: 'Revocada · solo lectura', deactivated: 'Desactivada · acceso bloqueado', invalid: 'Requiere recuperación', unactivated: 'Activación pendiente', development: 'Desarrollo sin licencia comercial' };
+const licenseStates: Record<string, string> = { active: 'Activa', grace: 'En periodo de tolerancia', expired: 'Vencida · funciones documentales suspendidas', revoked: 'Revocada · funciones documentales suspendidas', deactivated: 'Desactivada · acceso bloqueado', invalid: 'Requiere recuperación', unactivated: 'Activación pendiente', development: 'Desarrollo sin licencia comercial' };
+export function licenseStateLabel(state: string, readAllowed: boolean) {
+  return state === 'revoked' && readAllowed ? 'Revocada · solo lectura' : (licenseStates[state] || state);
+}
 const features: Record<string, string> = { linked_libraries: 'Bibliotecas vinculadas', managed_libraries: 'Bibliotecas administradas', ocr: 'Extracción y OCR', expedientes: 'Expedientes', review_workflow: 'Revisión y aprobación' };
 const actions: Record<string, string> = { activate: 'Activación', renew: 'Renovación', refresh: 'Renovación', deactivate: 'Desactivación', offline_import: 'Importación' };
 export function License({ onChange }: { onChange: () => Promise<void> }) {
@@ -67,11 +70,12 @@ export function License({ onChange }: { onChange: () => Promise<void> }) {
     <header className="page-heading"><p className="eyebrow">ADMINISTRACIÓN</p><h1>Licencia de AIDEX</h1><p>Activa esta instalación, renueva su licencia y consulta los módulos disponibles.</p></header>
     <Notice text={error} /><Notice text={notice} kind="success" />
     {!status ? <p role="status">Consultando licencia…</p> : <>
-      <section className="card"><div className="section-heading"><div><h2>Estado de la instalación</h2><span className={`badge ${status.write_allowed ? 'positive' : ''}`} data-testid="license-state">{status.state === 'active' ? (status.license_type === 'perpetual' ? 'Perpetua activa' : 'Suscripción activa') : licenseStates[status.state] || status.state}</span></div><button className="secondary" disabled={busy} onClick={() => void run(reload, '')}>Actualizar estado</button></div>
+      <section className="card"><div className="section-heading"><div><h2>Estado de la instalación</h2><span className={`badge ${status.write_allowed ? 'positive' : ''}`} data-testid="license-state">{status.state === 'active' ? (status.license_type === 'perpetual' ? 'Perpetua activa' : 'Suscripción activa') : licenseStateLabel(status.state, status.read_allowed)}</span></div><button className="secondary" disabled={busy} onClick={() => void run(reload, '')}>Actualizar estado</button></div>
         {status.development && <p className="muted">Esta compilación de desarrollo permite pruebas sin licencia. Al importar o activar una licencia se aplicarán sus condiciones.</p>}
-        {(status.state === 'expired' || status.state === 'revoked') && <p>La consulta y descarga de documentos siguen disponibles según los permisos de cada usuario. Las modificaciones están suspendidas.</p>}
+        {status.state === 'revoked' && status.read_allowed && <p>La consulta y descarga de documentos siguen disponibles según los permisos de cada usuario. Las modificaciones están suspendidas.</p>}
+        {status.state === 'expired' && <p>Terminó el periodo de tolerancia. Renueva la suscripción para volver a usar las funciones documentales.</p>}
         {status.state === 'deactivated' && <p>El acceso a bibliotecas, expedientes y documentos está bloqueado. Los archivos permanecen intactos.</p>}
-        {status.state === 'grace' && <p>Renueva antes del {formatDate(status.grace_until)} para continuar modificando documentos.</p>}
+        {status.state === 'grace' && <p>Renueva antes del {formatDate(status.grace_until)} para conservar el acceso a las funciones documentales.</p>}
         <Notice text={status.clock_warning ? 'Se detectó un retroceso del reloj. Revisa la fecha del equipo; la tolerancia no se prolonga por este cambio.' : ''} />
         <Notice text={status.diagnostic === 'ACTIVATION_DEACTIVATED' ? 'Esta instalación fue desactivada. Puedes activarla de nuevo con una licencia disponible.' : status.diagnostic ? 'No se pudo verificar la identidad o la licencia guardada. Consulta Identificación para soporte antes de intentar recuperarla.' : ''} />
         {status.offline_deactivation_pending && <p className="notice">Desactivación sin conexión pendiente de confirmación del proveedor.</p>}

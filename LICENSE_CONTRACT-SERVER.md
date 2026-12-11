@@ -1,17 +1,17 @@
 # ANEXO OBLIGATORIO — CONTRATO COMPARTIDO DE LICENCIAS V1.0
 
-Este anexo es la misma especificación para el gestor documental y el servidor de licencias. Ningún proyecto puede cambiar unilateralmente campos, semánticas, firmas ni endpoints. Si surge una incompatibilidad, registrar una propuesta de V1.1 y conservar V1.0. Elaborar pruebas de contrato con vectores de prueba compartidos.
+Este anexo es la misma especificación para el gestor documental y el servidor de licencias. El formato firmado y la API V1 permanecen vigentes. La política de acceso local después de la tolerancia se aplica en el gestor documental. Si surge una incompatibilidad, registrar una propuesta de V1.1 y conservar V1.0. Elaborar pruebas de contrato con vectores de prueba compartidos.
 
-## Decisiones comerciales inalterables
+## Decisiones comerciales vigentes
 
 - `product_id` inicial: `gestor_documental` (identificador técnico provisional, estable aunque cambie la marca).
 - Dos modalidades: `perpetual` (pago único, uso indefinido) y `subscription` (vencimiento explícito).
 - **Una instalación activa por licencia**, con transferencia/desactivación administrada; **usuarios ilimitados**; sin límite inicial de documentos, expedientes ni bibliotecas. Conservar `limits` extensible para otros productos futuros.
 - Los módulos se habilitan por licencia. Claves iniciales: `linked_libraries`, `managed_libraries`, `ocr`, `expedientes`, `review_workflow`. Dependencias: `review_workflow` requiere `expedientes`, y los expedientes que reciben cargas requieren `managed_libraries`. La API y el cliente validan combinaciones.
-- Suscripción: **15 días completos de tolerancia** tras `expires_at`, calculados localmente incluso sin Internet; después, **solo lectura**. Durante tolerancia funciona normalmente y se informa al administrador. No renovar ni prolongar automáticamente la tolerancia por falta de conexión.
+- Suscripción: **15 días completos de tolerancia** tras `expires_at`, calculados localmente incluso sin Internet. Al llegar al límite final se suspenden las **funciones documentales**. Durante tolerancia funciona normalmente y se informa al administrador. No renovar ni prolongar automáticamente la tolerancia por falta de conexión.
 - Perpetua: **SIN mantenimiento incluido**, SIN vencimiento y SIN obligación de consultar Internet periódicamente para seguir funcionando. El mantenimiento/actualizaciones es una compra independiente y opcional. `maintenance_until` es `null` hasta que se contrate.
 - Ambas modalidades: activación y renovación tanto en línea como mediante archivos **desde V1**. Un fallo temporal del servidor de licencias nunca bloquea por sí solo una perpetua válida ni una suscripción vigente o en tolerancia.
-- Vencida/revocada: conservar consulta, visualización, descarga y respaldo/exportación de los documentos propios; bloquear nuevas cargas, clasificaciones, aprobaciones y modificaciones. Sin activar o firma inválida: asistente de activación/recuperación; conservar una recuperación y exportación administrativa segura, sin permitir escrituras documentales.
+- Al agotar la tolerancia se suspenden la consulta, descarga, búsqueda, indexación, verificación, cargas, modificaciones y administración de bibliotecas. El acceso a cuentas y sesiones, el licenciamiento y el respaldo administrativo con generación y descarga siguen disponibles según los permisos. La restauración exige licencia local activa o en tolerancia y autorización del administrador. Sin activar, con una firma inválida o después de desactivar se conserva el acceso administrativo esencial para recuperación.
 - El servidor de licencias **nunca recibe PDF, texto OCR, rutas de documentos ni la base de datos del cliente**.
 
 ## Identificadores, criptografía y tiempos
@@ -80,5 +80,5 @@ Para `subscription`: `expires_at` obligatorio, `grace_days:15`, `maintenance_unt
 ## Validación, consulta y privacidad
 
 - El backend Go verifica JWS, vigencia, huella, módulos, revisión y restricciones en **cada operación protegida**; React solo muestra estado y mensajes. Comprobación programada con servidor cuando haya red (valor inicial orientativo: cada 24 h), **no requisito de operación** para licencias válidas.
-- Una revocación solo se conoce al recibir un JWS revocado o confirmación autenticada; nunca insinuar revocación instantánea en instalaciones offline. Para consultas en modo solo lectura, preservar acceso y exportación tras el vencimiento.
+- El cliente conoce una revocación al recibir un JWS revocado o una confirmación autenticada. La revocación comprobada conserva el acceso residual de solo lectura mientras la licencia mantenga vigencia temporal o tolerancia. El respaldo administrativo permanece disponible.
 - Publicar en ambos repositorios las mismas pruebas de contrato (payload y JWS de desarrollo conocidos, éxito/fracaso de firma, tiempos límite, licencia errónea para otro equipo, 15 días, reintentos idempotentes, renovación offline, activación duplicada, módulos). Las claves de prueba no se aceptan en producción.

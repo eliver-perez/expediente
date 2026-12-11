@@ -364,7 +364,7 @@ func (service *Service) Materialize(ctx context.Context, job Job) error {
 	if root.Source != "managed" || root.Status != "active" || root.Revision != operation.RootRevision {
 		return scanFailure("ROOT_UNAVAILABLE")
 	}
-	container, filename, err := managedDirectory(root, operation.Relative, true)
+	container, filename, err := managedDirectory(root, operation.Relative, operation.State != "committed")
 	if err != nil {
 		return err
 	}

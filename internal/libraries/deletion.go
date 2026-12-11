@@ -412,6 +412,60 @@ func (s *Service) ConfirmDeletion(ctx context.Context, p domain.Principal, planI
 	return s.DeletionStatus(ctx, p, planID)
 }
 
+// A deferred deletion belongs to its confirming user, independently of that
+// user's browser session. Lock the rows that grant authority at execution.
+func (s *Service) deletionExecutionAccess(ctx context.Context, id string, tx *sql.Tx) error {
+	var q storage.Querier = s.Database.Reader
+	if tx != nil {
+		q = tx
+	}
+	var actor, kind, library string
+	var enabled bool
+	userQuery := `SELECT e.actor_user_id,e.kind,e.library_id,u.disabled_at IS NULL
+		FROM entity_deletions e JOIN users u ON u.id=e.actor_user_id WHERE e.id=? AND e.state='planned'`
+	if tx != nil {
+		userQuery += " FOR SHARE OF u"
+	}
+	err := q.QueryRowContext(ctx, userQuery, id).Scan(&actor, &kind, &library, &enabled)
+	if err == sql.ErrNoRows || err == nil && !enabled {
+		return domain.Failure("DELETION_ACTOR_INACTIVE", "La cuenta que confirmó la eliminación ya no está habilitada. Revisa y confirma un plan con autorización vigente.", 403)
+	}
+	if err != nil {
+		return err
+	}
+	permissions := []string{"libraries.delete"}
+	query := `SELECT a.role_id FROM global_role_assignments a JOIN role_permissions p USING(role_id)
+		WHERE a.user_id=? AND p.permission_key=?`
+	args := []any{actor}
+	if kind == "root" {
+		if err = activeLibrary(ctx, q, library); err != nil {
+			return err
+		}
+		permissions = []string{"storage.manage_roots", "documents.remove_index"}
+		query = `SELECT a.role_id FROM library_role_assignments a JOIN role_permissions p USING(role_id)
+			WHERE a.user_id=? AND a.library_id=? AND p.permission_key=?`
+		args = append(args, library)
+	}
+	query += " ORDER BY a.role_id LIMIT 1"
+	if tx != nil {
+		query += " FOR SHARE OF a,p"
+	}
+	for _, permission := range permissions {
+		var role string
+		err = q.QueryRowContext(ctx, query, append(args, permission)...).Scan(&role)
+		if err == sql.ErrNoRows {
+			return domain.Failure("DELETION_PERMISSION_REVOKED", "La cuenta que confirmó la eliminación perdió un permiso necesario.", 403)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if tx != nil {
+		return s.Identity.License.CheckLocked(ctx, tx, licensing.WriteDocuments)
+	}
+	return s.Identity.License.Check(ctx, licensing.WriteDocuments)
+}
+
 // Execute one confirmed deletion outside the HTTP request. The bulk database
 // changes either commit together or roll back together. A retry uses the same
 // operation ID, so an ambiguous client response cannot authorize a second
@@ -444,7 +498,25 @@ func (s *Service) processPendingDeletion(ctx context.Context) error {
 		return err
 	}
 	s.setDeletionProgress(id, DeletionProgress{Phase: "validating"})
-	err = s.Database.Write(ctx, func(tx *sql.Tx) error {
+	err = s.deletionExecutionAccess(ctx, id, nil)
+	if err == nil {
+		err = s.executeDeletion(ctx, id)
+	}
+	if err != nil {
+		return s.failDeletion(ctx, id, err)
+	}
+	s.clearDeletionProgress(id)
+	cleanup, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_ = s.cleanDeletionFiles(cleanup, id, 25)
+	return nil
+}
+
+func (s *Service) executeDeletion(ctx context.Context, id string) error {
+	return s.Database.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.deletionExecutionAccess(ctx, id, tx); err != nil {
+			return err
+		}
 		var raw, digest, actor string
 		if e := tx.QueryRowContext(ctx, "SELECT summary_json,fingerprint,actor_user_id FROM entity_deletions WHERE id=? AND execution_status='running' AND state='planned'", id).Scan(&raw, &digest, &actor); e != nil {
 			return e
@@ -474,38 +546,46 @@ func (s *Service) processPendingDeletion(ctx context.Context) error {
 				return e
 			}
 		}
+		// Expiry can be reached while the transaction prepares a large index.
+		if e := s.Identity.License.Check(ctx, licensing.WriteDocuments); e != nil {
+			return e
+		}
 		if _, e := tx.ExecContext(ctx, "UPDATE entity_deletions SET state='cleanup_pending',execution_status='completed',execution_error='' WHERE id=?", id); e != nil {
 			return e
 		}
 		return audit.Append(ctx, tx, time.Now(), audit.Event{Type: plan.Kind + ".deleted", LibraryID: plan.LibraryID, ActorUserID: actor, Details: map[string]any{"operation_id": id, "documents_preserved": true, "cleanup": "pending"}})
 	})
-	if err != nil {
-		s.clearDeletionProgress(id)
-		code := failureCode(err)
-		slog.Error("deletion execution failed", "operation_id", id, "code", code)
-		failureCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		if ctx.Err() != nil {
-			code = "INTERRUPTED"
-		}
-		if persistErr := s.Database.Write(failureCtx, func(tx *sql.Tx) error {
-			next := "failed"
-			if code == "INTERRUPTED" {
-				next = "pending"
-			}
-			_, e := tx.ExecContext(failureCtx, "UPDATE entity_deletions SET execution_status=?,execution_error=? WHERE id=? AND execution_status='running'", next, code, id)
-			return e
-		}); persistErr != nil {
-			slog.Error("deletion failure state could not be persisted", "operation_id", id, "code", failureCode(persistErr))
-		}
-		return err
-	}
-	s.clearDeletionProgress(id)
-	cleanup, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_ = s.cleanDeletionFiles(cleanup, id, 25)
-	return nil
 }
+
+func (s *Service) failDeletion(ctx context.Context, id string, cause error) error {
+	s.clearDeletionProgress(id)
+	code := failureCode(cause)
+	slog.Error("deletion execution failed", "operation_id", id, "code", code)
+	failureCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if ctx.Err() != nil {
+		code = "INTERRUPTED"
+	}
+	if err := s.Database.Write(failureCtx, func(tx *sql.Tx) error {
+		next := "failed"
+		if code == "INTERRUPTED" {
+			next = "pending"
+		}
+		var library, kind string
+		err := tx.QueryRowContext(failureCtx, "UPDATE entity_deletions SET execution_status=?,execution_error=? WHERE id=? AND execution_status='running' RETURNING kind,library_id", next, code, id).Scan(&kind, &library)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return audit.Append(failureCtx, tx, time.Now(), audit.Event{Type: kind + ".deletion_suspended", LibraryID: library, SystemActor: true, Details: map[string]any{"operation_id": id, "error_code": code}})
+	}); err != nil {
+		slog.Error("deletion failure state could not be persisted", "operation_id", id, "code", failureCode(err))
+	}
+	return cause
+}
+
 func (s *Service) DeletionStatus(ctx context.Context, p domain.Principal, id string) (DeletionPlan, error) {
 	var result DeletionPlan
 	current, err := s.Identity.LoadPrincipal(ctx, s.Database.Reader, p.TokenDigest)
@@ -583,7 +663,7 @@ func (s *Service) DeletionStatus(ctx context.Context, p domain.Principal, id str
 	}
 	return result, rows.Err()
 }
-func (s *Service) RetryDeletionCleanup(ctx context.Context, p domain.Principal, id string) (DeletionPlan, error) {
+func (s *Service) RetryDeletionCleanup(ctx context.Context, p domain.Principal, id string, meta domain.RequestMetadata) (DeletionPlan, error) {
 	status, err := s.DeletionStatus(ctx, p, id)
 	if err != nil {
 		return DeletionPlan{}, err
@@ -592,7 +672,22 @@ func (s *Service) RetryDeletionCleanup(ctx context.Context, p domain.Principal, 
 		return DeletionPlan{}, domain.Failure("RESTORE_REPLAN_REQUIRED", "Genera y confirma un nuevo plan de eliminación en esta instalación.", 409)
 	}
 	if status.State == "failed" {
-		_, err = s.Database.Writer.ExecContext(ctx, "UPDATE entity_deletions SET execution_status='pending',execution_error='' WHERE id=? AND execution_status='failed' AND execution_error<>'RESTORE_REPLAN_REQUIRED'", id)
+		err = s.Identity.AuthorizedWrite(ctx, p, "", func(tx *sql.Tx, current domain.Principal) error {
+			var actor string
+			if err := tx.QueryRowContext(ctx, "SELECT actor_user_id FROM entity_deletions WHERE id=? AND state='planned' AND execution_status='failed' AND execution_error<>'RESTORE_REPLAN_REQUIRED' FOR UPDATE", id).Scan(&actor); err != nil {
+				return err
+			}
+			if current.User.ID != actor {
+				return domain.Failure("DELETION_RECONFIRM_REQUIRED", "Genera y confirma un plan nuevo con tu cuenta.", 403)
+			}
+			if err := s.deletionExecutionAccess(ctx, id, tx); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE entity_deletions SET execution_status='pending',execution_error='' WHERE id=?", id); err != nil {
+				return err
+			}
+			return record(ctx, tx, current, meta, status.Kind+".deletion_reauthorized", status.LibraryID, "", map[string]any{"operation_id": id})
+		})
 		if err != nil {
 			return DeletionPlan{}, err
 		}

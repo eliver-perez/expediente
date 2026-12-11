@@ -208,7 +208,7 @@ func TestManualReindexManagedChangePreservesCaseAndRequiresReview(t *testing.T) 
 	expired := time.Now().Add(-16 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	claims.ExpiresAt = &expired
 	applyLicense(t, s, claims)
-	if _, err = s.ReindexDocument(ctx, f.author, before.ID, domain.NewID(), domain.RequestMetadata{}); failureCode(err) != "LICENSE_READ_ONLY" {
+	if _, err = s.ReindexDocument(ctx, f.author, before.ID, domain.NewID(), domain.RequestMetadata{}); failureCode(err) != "LICENSE_EXPIRED" {
 		t.Fatal("license bypass", err)
 	}
 }

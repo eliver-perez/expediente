@@ -57,7 +57,7 @@ func (s *Service) libraryBusy(ctx context.Context, q storage.Querier, library st
 	return nil
 }
 func (s *Service) ArchiveLibrary(ctx context.Context, p domain.Principal, id string, revision int64, restore bool, meta domain.RequestMetadata) error {
-	return s.Identity.AuthorizedWrite(ctx, p, "", func(tx *sql.Tx, current domain.Principal) error {
+	err := s.Identity.AuthorizedWrite(ctx, p, "", func(tx *sql.Tx, current domain.Principal) error {
 		if err := s.lifecycleAccess(ctx, tx, current, id, false); err != nil {
 			return err
 		}
@@ -147,6 +147,10 @@ func (s *Service) ArchiveLibrary(ctx context.Context, p domain.Principal, id str
 		}
 		return record(ctx, tx, current, meta, action, id, "", map[string]any{"name": name, "documents_preserved": true})
 	})
+	if err == nil {
+		s.dashboardVisibility.Add(1)
+	}
+	return err
 }
 func (s *Service) ResumeRoot(ctx context.Context, p domain.Principal, id string, revision int64, meta domain.RequestMetadata) error {
 	root, err := s.root(ctx, id)

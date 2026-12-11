@@ -2,25 +2,29 @@ package httpapi
 
 import (
 	"gestor-documental/internal/domain"
+	"gestor-documental/internal/licensing"
 	"net/http"
 	"strings"
 )
 
 func (server *Server) workflowRoutes(mux *http.ServeMux) {
-	routes := map[string]authorizedHandler{
-		"GET /api/v1/documents/{document}/workflow":       server.documentWorkflow,
+	for route, handler := range map[string]authorizedHandler{
+		"GET /api/v1/documents/{document}/workflow": server.documentWorkflow,
+		"GET /api/v1/libraries/{library}/reviews":   server.pendingReviews,
+		"GET /api/v1/libraries/{library}/reviewers": server.libraryReviewers,
+		"GET /api/v1/reviews/pending":               server.pendingReviews,
+		"GET /api/v1/materializations/{operation}":  server.materialization,
+	} {
+		mux.HandleFunc(route, server.protected("", licensing.ReadDocuments, handler))
+	}
+	for route, handler := range map[string]authorizedHandler{
 		"POST /api/v1/documents/{document}/submit":        server.submitReview,
 		"POST /api/v1/documents/{document}/finalize":      server.finalizeDocument,
-		"GET /api/v1/libraries/{library}/reviews":         server.pendingReviews,
-		"GET /api/v1/libraries/{library}/reviewers":       server.libraryReviewers,
-		"GET /api/v1/reviews/pending":                     server.pendingReviews,
 		"POST /api/v1/reviews/{review}/approve":           server.decideReview,
 		"POST /api/v1/reviews/{review}/reject":            server.decideReview,
-		"GET /api/v1/materializations/{operation}":        server.materialization,
 		"POST /api/v1/materializations/{operation}/retry": server.retryMaterialization,
-	}
-	for route, handler := range routes {
-		mux.HandleFunc(route, server.protected("", true, handler))
+	} {
+		mux.HandleFunc(route, server.protected("", licensing.WriteDocuments, handler))
 	}
 }
 func (server *Server) documentWorkflow(writer http.ResponseWriter, request *http.Request, principal domain.Principal) {

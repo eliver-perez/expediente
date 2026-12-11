@@ -149,7 +149,8 @@ func (s *Service) Dashboard(ctx context.Context, p domain.Principal) (Dashboard,
 		return Dashboard{}, err
 	}
 	s.dashboardMutex.Lock()
-	if s.dashboardValid {
+	visibility := s.dashboardVisibility.Load()
+	if s.dashboardValid && s.dashboardCachedVisibility == visibility {
 		cached := s.dashboardCached
 		refresh := time.Since(s.dashboardCachedAt) >= 30*time.Second && !s.dashboardRefreshing && time.Since(s.dashboardRefreshAt) >= 15*time.Second
 		if refresh {
@@ -163,8 +164,9 @@ func (s *Service) Dashboard(ctx context.Context, p domain.Principal) (Dashboard,
 				defer cancel()
 				updated, err := s.computeDashboard(background, p)
 				s.dashboardMutex.Lock()
-				if err == nil {
+				if err == nil && s.dashboardVisibility.Load() == visibility {
 					s.dashboardCached, s.dashboardCachedAt, s.dashboardValid = updated, time.Now(), true
+					s.dashboardCachedVisibility = visibility
 				}
 				s.dashboardRefreshing = false
 				s.dashboardMutex.Unlock()
@@ -177,7 +179,10 @@ func (s *Service) Dashboard(ctx context.Context, p domain.Principal) (Dashboard,
 	result, err := s.computeDashboard(ctx, p)
 	if err == nil && time.Since(started) >= time.Second {
 		s.dashboardMutex.Lock()
-		s.dashboardCached, s.dashboardCachedAt, s.dashboardValid = result, time.Now(), true
+		if s.dashboardVisibility.Load() == visibility {
+			s.dashboardCached, s.dashboardCachedAt, s.dashboardValid = result, time.Now(), true
+			s.dashboardCachedVisibility = visibility
+		}
 		s.dashboardMutex.Unlock()
 	}
 	return result, err
@@ -230,7 +235,7 @@ func (s *Service) computeDashboard(ctx context.Context, p domain.Principal) (Das
 	}
 	result.DuplicateGroups, result.DuplicateFiles, result.ExtraCopies = duplicateCounts[0], duplicateCounts[1], duplicateCounts[2]
 	mark(&summaryMS)
-	if result.Queue, err = metricGroups(ctx, tx, `SELECT status,count(*) FROM jobs j JOIN libraries b ON b.id=j.library_id WHERE b.disabled_at IS NULL AND status IN ('queued','retry_wait','paused','running') GROUP BY status UNION ALL SELECT 'preview_'||status,count(*) FROM preview_cache WHERE status IN ('queued','generating') GROUP BY status`); err != nil {
+	if result.Queue, err = metricGroups(ctx, tx, `SELECT status,count(*) FROM jobs j JOIN libraries b ON b.id=j.library_id WHERE b.disabled_at IS NULL AND status IN ('queued','retry_wait','paused','running') GROUP BY status UNION ALL SELECT 'preview_'||p.status,count(*) FROM preview_cache p JOIN documents d ON d.id=p.document_id JOIN libraries b ON b.id=d.library_id WHERE d.deleted_at IS NULL AND b.disabled_at IS NULL AND p.status IN ('queued','generating') GROUP BY p.status`); err != nil {
 		return result, err
 	}
 	mark(&queueMS)
@@ -268,7 +273,8 @@ func (s *Service) DashboardLibraries(ctx context.Context, p domain.Principal, cu
 		return s.computeDashboardLibraries(ctx, p, cursor)
 	}
 	s.dashboardLibrariesMutex.Lock()
-	if s.dashboardLibrariesValid {
+	visibility := s.dashboardVisibility.Load()
+	if s.dashboardLibrariesValid && s.dashboardLibraryVisibility == visibility {
 		cached := s.dashboardLibrariesCached
 		refresh := time.Since(s.dashboardLibrariesCachedAt) >= 30*time.Second && !s.dashboardLibrariesRefreshing && time.Since(s.dashboardLibrariesRefreshAt) >= 15*time.Second
 		if refresh {
@@ -282,8 +288,9 @@ func (s *Service) DashboardLibraries(ctx context.Context, p domain.Principal, cu
 				defer cancel()
 				updated, err := s.computeDashboardLibraries(background, p, "")
 				s.dashboardLibrariesMutex.Lock()
-				if err == nil {
+				if err == nil && s.dashboardVisibility.Load() == visibility {
 					s.dashboardLibrariesCached, s.dashboardLibrariesCachedAt, s.dashboardLibrariesValid = updated, time.Now(), true
+					s.dashboardLibraryVisibility = visibility
 				}
 				s.dashboardLibrariesRefreshing = false
 				s.dashboardLibrariesMutex.Unlock()
@@ -296,7 +303,10 @@ func (s *Service) DashboardLibraries(ctx context.Context, p domain.Principal, cu
 	result, err := s.computeDashboardLibraries(ctx, p, "")
 	if err == nil && time.Since(started) >= time.Second {
 		s.dashboardLibrariesMutex.Lock()
-		s.dashboardLibrariesCached, s.dashboardLibrariesCachedAt, s.dashboardLibrariesValid = result, time.Now(), true
+		if s.dashboardVisibility.Load() == visibility {
+			s.dashboardLibrariesCached, s.dashboardLibrariesCachedAt, s.dashboardLibrariesValid = result, time.Now(), true
+			s.dashboardLibraryVisibility = visibility
+		}
 		s.dashboardLibrariesMutex.Unlock()
 	}
 	return result, err

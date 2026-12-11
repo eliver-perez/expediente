@@ -10,7 +10,7 @@ Paquetes nuevos: `dist/aidex-1.0.0/`; entregas anteriores conservadas como evide
 
 Producto comercial genérico de instalación local, con Go + React + PostgreSQL 18 con búsqueda GIN
 y acceso por LAN. **H6 implementado:** cliente de licencias V1.0 online/offline, con simulador HTTPS,
-control de módulos y solo lectura al vencer. Incluye revisión, guardado definitivo
+control de módulos y suspensión documental al agotar los 15 días de tolerancia de la suscripción. Incluye revisión, guardado definitivo
 recuperable, verificación de integridad,
 bibliotecas híbridas, cargas privadas, expedientes, catálogos y clasificación. Conserva
 identidad, auditoría, bibliotecas vinculadas, vigilancia y OCR de H2/H3.

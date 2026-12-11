@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -26,14 +27,17 @@ type Service struct {
 	processingMutex              sync.Mutex
 	processingCached             ProcessingConfiguration
 	processingCachedAt           time.Time
+	dashboardVisibility          atomic.Uint64
 	dashboardMutex               sync.Mutex
 	dashboardCached              Dashboard
+	dashboardCachedVisibility    uint64
 	dashboardCachedAt            time.Time
 	dashboardRefreshAt           time.Time
 	dashboardValid               bool
 	dashboardRefreshing          bool
 	dashboardLibrariesMutex      sync.Mutex
 	dashboardLibrariesCached     Page[DashboardLibrary]
+	dashboardLibraryVisibility   uint64
 	dashboardLibrariesCachedAt   time.Time
 	dashboardLibrariesRefreshAt  time.Time
 	dashboardLibrariesValid      bool

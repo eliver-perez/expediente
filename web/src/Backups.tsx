@@ -84,7 +84,7 @@ export function Backups({ canBackup, canRestore }: { canBackup: boolean; canRest
   async function cancel(id: string) { try { await api(`/backups/${id}/cancel`, { method: 'POST' }); toast('Cancelación solicitada.', 'info'); await load(); } catch (cause) { setError(message(cause)); } }
   async function retryRestore(id: string) { if (!await confirmAction('Reintentar restauración', 'Se volverá a validar el paquete y el destino. No se tocarán originales existentes.', 'Programar de nuevo')) return; try { await api(`/restores/${id}/retry`, { method: 'POST' }); toast('Restauración programada de nuevo. Reinicia AIDEX.', 'warning'); await load(); } catch (cause) { setError(message(cause)); } }
   return <>
-    <header className="page-heading"><p className="eyebrow">ADMINISTRACIÓN</p><h1>Respaldos y restauración</h1><p>Protege los datos lógicos y, si lo necesitas, los documentos administrados por AIDEX.</p></header>
+    <header className="page-heading"><p className="eyebrow">ADMINISTRACIÓN</p><h1>{canRestore ? 'Respaldos y restauración' : 'Respaldos'}</h1><p>Protege los datos lógicos y, si lo necesitas, los documentos administrados por AIDEX.</p></header>
     <Notice text={error} />
     <div className="account-grid backup-columns">{canBackup && <section className="card"><h2>Generar respaldo</h2>
       <form className="form-grid" onSubmit={generate}><label>Modalidad<select value={kind} disabled={busy} onChange={event => setKind(event.target.value as 'basic' | 'full')}><option value="basic">Básico · datos y referencias</option><option value="full">Completo · incluye archivos administrados</option></select></label>

@@ -81,60 +81,63 @@ func (server *Server) Handler() http.Handler {
 	server.backupRoutes(mux)
 	server.observabilityRoutes(mux)
 	server.licenseRoutes(mux)
-	mux.HandleFunc("GET /api/v1/eula", server.protected("", true, server.eulaGet))
-	mux.HandleFunc("GET /api/v1/about", server.protected("", true, server.about))
-	mux.HandleFunc("POST /api/v1/eula/accept", server.protected("license.manage", true, server.eulaAccept))
-	mux.HandleFunc("POST /api/v1/local-folder-authorizations", server.protected("", true, server.startFolderAuthorization))
+	mux.HandleFunc("GET /api/v1/eula", server.setup("", server.eulaGet))
+	mux.HandleFunc("GET /api/v1/about", server.setup("", server.about))
+	mux.HandleFunc("POST /api/v1/eula/accept", server.setup("license.manage", server.eulaAccept))
+	mux.HandleFunc("POST /api/v1/local-folder-authorizations", server.protected("", licensing.WriteDocuments, server.startFolderAuthorization))
 	mux.HandleFunc("POST /api/v1/local-folder-authorizations/{ticket}/claim", server.claimFolderAuthorization)
 	mux.HandleFunc("GET /api/v1/local-folder-authorizations/{ticket}/describe", server.describeFolderAuthorization)
 	mux.HandleFunc("POST /api/v1/local-folder-authorizations/{ticket}/probe", server.probeFolderAuthorization)
 	mux.HandleFunc("POST /api/v1/local-folder-authorizations/{ticket}/finish", server.finishFolderAuthorization)
-	mux.HandleFunc("GET /api/v1/local-folder-authorizations/{ticket}/status", server.protected("", true, server.folderAuthorizationStatus))
-	mux.HandleFunc("POST /api/v1/folder-selections", server.protected("", true, server.startFolderSelection))
-	mux.HandleFunc("GET /api/v1/folder-selections/{ticket}", server.protected("", true, server.folderSelectionStatus))
+	mux.HandleFunc("GET /api/v1/local-folder-authorizations/{ticket}/status", server.protected("", licensing.ReadDocuments, server.folderAuthorizationStatus))
+	mux.HandleFunc("POST /api/v1/folder-selections", server.protected("", licensing.ReadDocuments, server.startFolderSelection))
+	mux.HandleFunc("GET /api/v1/folder-selections/{ticket}", server.protected("", licensing.ReadDocuments, server.folderSelectionStatus))
 	mux.HandleFunc("POST /api/v1/folder-selections/{ticket}/claim", server.claimFolderSelection)
 	mux.HandleFunc("POST /api/v1/folder-selections/{ticket}/finish", server.finishFolderSelection)
-	mux.HandleFunc("POST /api/v1/libraries/{library}/folder-browser", server.protected("", true, server.browseFolders))
-	mux.HandleFunc("GET /api/v1/system/previews", server.protected("system.configure", true, server.previewConfiguration))
-	mux.HandleFunc("PUT /api/v1/system/previews", server.protected("system.configure", true, server.previewConfiguration))
-	mux.HandleFunc("POST /api/v1/system/previews/clear", server.protected("system.configure", true, server.clearPreviews))
-	mux.HandleFunc("GET /api/v1/documents/{document}/preview", server.protected("", true, server.documentPreview))
-	mux.HandleFunc("POST /api/v1/documents/{document}/preview", server.protected("", true, server.documentPreview))
-	mux.HandleFunc("GET /api/v1/documents/{document}/preview/content", server.protected("", true, server.previewContent))
+	mux.HandleFunc("POST /api/v1/libraries/{library}/folder-browser", server.protected("", licensing.ReadDocuments, server.browseFolders))
+	mux.HandleFunc("GET /api/v1/system/previews", server.protected("system.configure", licensing.ReadDocuments, server.previewConfiguration))
+	mux.HandleFunc("PUT /api/v1/system/previews", server.protected("system.configure", licensing.WriteDocuments, server.previewConfiguration))
+	mux.HandleFunc("POST /api/v1/system/previews/clear", server.protected("system.configure", licensing.WriteDocuments, server.clearPreviews))
+	mux.HandleFunc("GET /api/v1/documents/{document}/preview", server.protected("", licensing.ReadDocuments, server.documentPreview))
+	mux.HandleFunc("POST /api/v1/documents/{document}/preview", server.protected("", licensing.WriteDocuments, server.documentPreview))
+	mux.HandleFunc("GET /api/v1/documents/{document}/preview/content", server.protected("", licensing.ReadDocuments, server.previewContent))
 	mux.HandleFunc("GET /health/live", func(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, 200, map[string]string{"status": "ok", "product": "AIDEX"})
 	})
 	mux.HandleFunc("POST /api/v1/auth/login", server.login)
-	mux.HandleFunc("GET /api/v1/auth/session", server.protected("", false, server.session))
-	mux.HandleFunc("POST /api/v1/auth/logout", server.protected("", true, server.logout))
-	mux.HandleFunc("GET /api/v1/account", server.protected("", true, server.account))
-	mux.HandleFunc("POST /api/v1/account/password", server.protected("", true, server.changePassword))
-	mux.HandleFunc("GET /api/v1/account/sessions", server.protected("", true, server.sessions))
-	mux.HandleFunc("GET /api/v1/users", server.protected("users.manage", true, server.users))
-	mux.HandleFunc("POST /api/v1/users", server.protected("users.manage", true, server.createUser))
-	mux.HandleFunc("PATCH /api/v1/users/{id}", server.protected("users.manage", true, server.updateUser))
-	mux.HandleFunc("POST /api/v1/users/{id}/password-reset", server.protected("users.reset_password", true, server.resetPassword))
-	mux.HandleFunc("POST /api/v1/users/{id}/revoke-sessions", server.protected("sessions.revoke", true, server.revokeSessions))
-	mux.HandleFunc("GET /api/v1/roles", server.protected("permissions.manage_global", true, server.roles))
-	mux.HandleFunc("PUT /api/v1/users/{id}/global-roles", server.protected("permissions.manage_global", true, server.setRoles))
-	mux.HandleFunc("GET /api/v1/sessions", server.protected("sessions.read_all", true, server.sessions))
-	mux.HandleFunc("GET /api/v1/authentication-attempts", server.protected("authentication_attempts.read", true, server.attempts))
-	mux.HandleFunc("GET /api/v1/audit-events", server.protected("audit.read_global", true, server.auditList))
-	mux.HandleFunc("GET /api/v1/audit-options", server.protected("audit.read_global", true, server.auditOptions))
-	mux.HandleFunc("GET /api/v1/audit-events/{id}", server.protected("audit.read_global", true, server.event))
-	mux.HandleFunc("GET /api/v1/system/status", server.protected("system.configure", false, server.status))
-	mux.HandleFunc("GET /api/v1/system/processing-policy", server.protected("system.configure", true, server.processingPolicy))
-	mux.HandleFunc("PUT /api/v1/system/processing-policy", server.protected("system.configure", true, server.processingPolicy))
-	mux.HandleFunc("GET /api/v1/system/processing", server.protected("system.configure", true, server.processingConfiguration))
-	mux.HandleFunc("GET /api/v1/system/advanced", server.protected("system.configure", true, server.advancedConfiguration))
-	mux.HandleFunc("PUT /api/v1/system/advanced", server.protected("system.configure", true, server.advancedConfiguration))
-	mux.HandleFunc("GET /api/v1/libraries/{library}/advanced-settings", server.protected("", true, server.advancedConfiguration))
-	mux.HandleFunc("PUT /api/v1/libraries/{library}/advanced-settings", server.protected("", true, server.advancedConfiguration))
-	mux.HandleFunc("GET /api/v1/system/files", server.protected("system.configure", true, server.fileConfiguration))
-	mux.HandleFunc("PUT /api/v1/system/files", server.protected("system.configure", true, server.fileConfiguration))
-	mux.HandleFunc("PUT /api/v1/system/processing", server.protected("system.configure", true, server.processingConfiguration))
-	mux.HandleFunc("GET /api/v1/system/network", server.protected("system.configure", true, server.networkConfiguration))
-	mux.HandleFunc("PUT /api/v1/system/network", server.protected("system.configure", true, server.networkConfiguration))
+	mux.HandleFunc("GET /api/v1/auth/session", server.setup("", server.session))
+	mux.HandleFunc("POST /api/v1/auth/activity", server.authorized("", licensing.SecurityAdministration, false, true, func(w http.ResponseWriter, _ *http.Request, _ domain.Principal) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("POST /api/v1/auth/logout", server.setup("", server.logout))
+	mux.HandleFunc("GET /api/v1/account", server.protected("", licensing.SecurityAdministration, server.account))
+	mux.HandleFunc("POST /api/v1/account/password", server.protected("", licensing.SecurityAdministration, server.changePassword))
+	mux.HandleFunc("GET /api/v1/account/sessions", server.protected("", licensing.SecurityAdministration, server.sessions))
+	mux.HandleFunc("GET /api/v1/users", server.protected("users.manage", licensing.SecurityAdministration, server.users))
+	mux.HandleFunc("POST /api/v1/users", server.protected("users.manage", licensing.SecurityAdministration, server.createUser))
+	mux.HandleFunc("PATCH /api/v1/users/{id}", server.protected("users.manage", licensing.SecurityAdministration, server.updateUser))
+	mux.HandleFunc("POST /api/v1/users/{id}/password-reset", server.protected("users.reset_password", licensing.SecurityAdministration, server.resetPassword))
+	mux.HandleFunc("POST /api/v1/users/{id}/revoke-sessions", server.protected("sessions.revoke", licensing.SecurityAdministration, server.revokeSessions))
+	mux.HandleFunc("GET /api/v1/roles", server.protected("permissions.manage_global", licensing.SecurityAdministration, server.roles))
+	mux.HandleFunc("PUT /api/v1/users/{id}/global-roles", server.protected("permissions.manage_global", licensing.SecurityAdministration, server.setRoles))
+	mux.HandleFunc("GET /api/v1/sessions", server.protected("sessions.read_all", licensing.SecurityAdministration, server.sessions))
+	mux.HandleFunc("GET /api/v1/authentication-attempts", server.protected("authentication_attempts.read", licensing.SecurityAdministration, server.attempts))
+	mux.HandleFunc("GET /api/v1/audit-events", server.protected("audit.read_global", licensing.ReadDocuments, server.auditList))
+	mux.HandleFunc("GET /api/v1/audit-options", server.protected("audit.read_global", licensing.ReadDocuments, server.auditOptions))
+	mux.HandleFunc("GET /api/v1/audit-events/{id}", server.protected("audit.read_global", licensing.ReadDocuments, server.auditDetail))
+	mux.HandleFunc("GET /api/v1/system/status", server.protected("system.configure", licensing.ReadDocuments, server.status))
+	mux.HandleFunc("GET /api/v1/system/processing-policy", server.protected("system.configure", licensing.ReadDocuments, server.processingPolicy))
+	mux.HandleFunc("PUT /api/v1/system/processing-policy", server.protected("system.configure", licensing.WriteDocuments, server.processingPolicy))
+	mux.HandleFunc("GET /api/v1/system/processing", server.protected("system.configure", licensing.ReadDocuments, server.processingConfiguration))
+	mux.HandleFunc("GET /api/v1/system/advanced", server.protected("system.configure", licensing.ReadDocuments, server.advancedConfiguration))
+	mux.HandleFunc("PUT /api/v1/system/advanced", server.protected("system.configure", licensing.WriteDocuments, server.advancedConfiguration))
+	mux.HandleFunc("GET /api/v1/libraries/{library}/advanced-settings", server.protected("", licensing.ReadDocuments, server.advancedConfiguration))
+	mux.HandleFunc("PUT /api/v1/libraries/{library}/advanced-settings", server.protected("", licensing.WriteDocuments, server.advancedConfiguration))
+	mux.HandleFunc("GET /api/v1/system/files", server.protected("system.configure", licensing.ReadDocuments, server.fileConfiguration))
+	mux.HandleFunc("PUT /api/v1/system/files", server.protected("system.configure", licensing.WriteDocuments, server.fileConfiguration))
+	mux.HandleFunc("PUT /api/v1/system/processing", server.protected("system.configure", licensing.WriteDocuments, server.processingConfiguration))
+	mux.HandleFunc("GET /api/v1/system/network", server.protected("system.configure", licensing.ReadDocuments, server.networkConfiguration))
+	mux.HandleFunc("PUT /api/v1/system/network", server.protected("system.configure", licensing.WriteDocuments, server.networkConfiguration))
 	mux.HandleFunc("/api/", func(writer http.ResponseWriter, request *http.Request) {
 		server.fail(writer, request, domain.Failure("NOT_FOUND", "No se encontró el endpoint.", 404))
 	})
@@ -144,14 +147,20 @@ func (server *Server) Handler() http.Handler {
 
 type authorizedHandler func(http.ResponseWriter, *http.Request, domain.Principal)
 
-func (server *Server) protected(permission string, touch bool, handler authorizedHandler) http.HandlerFunc {
+func (server *Server) protected(permission string, operation licensing.Operation, handler authorizedHandler) http.HandlerFunc {
+	return server.authorized(permission, operation, true, false, handler)
+}
+func (server *Server) setup(permission string, handler authorizedHandler) http.HandlerFunc {
+	return server.authorized(permission, licensing.SecurityAdministration, false, false, handler)
+}
+func (server *Server) authorized(permission string, operation licensing.Operation, requireAcceptance, activity bool, handler authorizedHandler) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		cookie, err := request.Cookie(server.cookieName())
 		if err != nil {
 			server.fail(writer, request, domain.Failure("SESSION_REQUIRED", "Inicia sesión para continuar.", 401))
 			return
 		}
-		principal, err := server.identity.Authenticate(request.Context(), cookie.Value, touch, metadata(request))
+		principal, err := server.identity.Authenticate(request.Context(), cookie.Value, false, metadata(request))
 		if err != nil {
 			server.fail(writer, request, err)
 			return
@@ -164,9 +173,7 @@ func (server *Server) protected(permission string, touch bool, handler authorize
 			server.fail(writer, request, domain.Failure("CSRF_INVALID", "La solicitud no pudo validarse. Recarga la página.", 403))
 			return
 		}
-		path := request.URL.Path
-		licenseSetup := strings.HasPrefix(path, "/api/v1/license/") || path == "/api/v1/license" || path == "/api/v1/eula" || path == "/api/v1/eula/accept" || path == "/api/v1/about" || path == "/api/v1/auth/session" || path == "/api/v1/auth/logout"
-		if !licenseSetup {
+		if requireAcceptance {
 			accepted, err := server.eulaAccepted(request.Context())
 			if err != nil {
 				server.fail(writer, request, err)
@@ -176,11 +183,14 @@ func (server *Server) protected(permission string, touch bool, handler authorize
 				server.fail(writer, request, domain.Failure("EULA_ACCEPTANCE_REQUIRED", "El administrador debe aceptar el contrato de licencia vigente antes de utilizar AIDEX.", 403))
 				return
 			}
-			operation := licensing.ReadDocuments
-			if request.Method != "GET" && request.Method != "HEAD" && !(path == "/api/v1/backups" && request.Method == "POST") {
-				operation = licensing.WriteDocuments
-			}
-			if err := server.identity.License.Check(request.Context(), operation); err != nil {
+		}
+		if err := server.identity.License.Check(request.Context(), operation); err != nil {
+			server.fail(writer, request, err)
+			return
+		}
+		if activity {
+			principal, err = server.identity.Authenticate(request.Context(), cookie.Value, true, metadata(request))
+			if err != nil {
 				server.fail(writer, request, err)
 				return
 			}
@@ -346,7 +356,7 @@ func (server *Server) frontend(writer http.ResponseWriter, request *http.Request
 		return
 	}
 	switch request.URL.Path {
-	case "/", "/login", "/account", "/libraries", "/search", "/admin/users", "/admin/access", "/admin/events", "/admin/license", "/admin/eula", "/admin/about", "/admin/processing", "/admin/network", "/admin/files", "/admin/previews", "/admin/advanced", "/admin/settings", "/admin/dashboard", "/admin/errors":
+	case "/", "/login", "/account", "/libraries", "/search", "/admin/users", "/admin/access", "/admin/events", "/admin/license", "/admin/backups", "/admin/eula", "/admin/about", "/admin/processing", "/admin/network", "/admin/files", "/admin/previews", "/admin/advanced", "/admin/settings", "/admin/dashboard", "/admin/errors":
 		contents, err := fs.ReadFile(assets, "index.html")
 		if err != nil {
 			http.Error(writer, "Aplicación no disponible.", 503)

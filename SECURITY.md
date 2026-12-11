@@ -121,9 +121,12 @@ actualizadas con pruebas; revisar permisos/licencias de redistribución PDF/OCR.
 Evento de negocio + mutación + tareas en la misma transacción. Auditoría requerida
 para búsquedas, previews y descargas: si no puede persistirse, respuesta de error
 controlado y diagnóstico, sin afirmar falsamente que quedó registrada.
-La consulta exacta solo está en `search_audit_details`, accesible con permiso
-`audit.search_details`; no repetirla en access logs. Nunca registrar cuerpos HTTP
-de auth/licencias, OCR completo ni rutas privadas mediante mensajes de error.
+La consulta exacta está en `search_audit_details`. La puede ver el auditor global
+de eventos mediante `audit.read_global` o el auditor con `audit.read_library` y
+`audit.search_details` en cada biblioteca consultada. Las rutas físicas requieren
+`storage.view_paths` en el ámbito correspondiente. Los registros de acceso omiten
+la consulta exacta. Los mensajes de error omiten cuerpos de autenticación y
+licenciamiento, OCR completo y rutas privadas.
 
 Bitácora append-only en operaciones normales; controles SO y respaldo protegen
 contra modificaciones ordinarias. Retención aprobada por administrador y registrada;
@@ -197,8 +200,10 @@ y piso persistido de revisión; estado, evidencia y auditoría se guardan juntos
 
 Gates por operación y workers, permisos/CSRF de administración y autorización
 repetida al confirmar una operación de red. La solicitud offline de desactivación
-no declara una liberación remota. Consultas/descargas conservan sus permisos en
-vencida/revocada; recuperación y política de backup siguen disponibles. La hora
+no declara una liberación remota. Al terminar la tolerancia, se suspenden las
+funciones documentales y quedan disponibles el respaldo administrativo y la
+recuperación. La revocación comprobada mantiene consulta y descarga residual
+durante la vigencia temporal o tolerancia. La hora
 máxima persistida limita retrocesos, sin prometer protección frente al administrador
 del SO. [Pruebas, recuperación y límites de interoperabilidad](docs/H6.md).
 

@@ -90,7 +90,7 @@ func TestAID02RestoreAuthorityRevalidated(t *testing.T) {
 				mustBackup(t, err)
 				pkg, err := d.svc.stagedPackage(ctx, op)
 				mustBackup(t, err)
-				if err = d.svc.importLogical(ctx, &op, pkg, &restoreIndex{}); err == nil || !strings.Contains(err.Error(), "RESTORE_ADMIN_REQUIRED") {
+				if err = d.svc.importLogical(ctx, &op, pkg, &restoreIndex{}, d.identity.License); err == nil || !strings.Contains(err.Error(), "RESTORE_ADMIN_REQUIRED") {
 					t.Fatalf("transaction accepted revoked authority: %v", err)
 				}
 				pkg.Close()

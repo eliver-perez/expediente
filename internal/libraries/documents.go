@@ -213,7 +213,10 @@ func (service *Service) Notifications(ctx context.Context, principal domain.Prin
 		return nil, err
 	}
 	notices := []Notice{}
-	rows, err := service.Database.Reader.QueryContext(ctx, "SELECT n.id,n.document_id,n.notification_kind,n.created_at FROM document_notifications n JOIN documents d ON d.id=n.document_id WHERE d.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM notification_receipts WHERE notification_id=n.id AND user_id=?) AND EXISTS(SELECT 1 FROM library_role_assignments a JOIN role_permissions p USING(role_id) WHERE a.user_id=? AND a.library_id=d.library_id AND p.permission_key='documents.read') ORDER BY n.created_at DESC,n.id LIMIT 100", principal.User.ID, principal.User.ID)
+	rows, err := service.Database.Reader.QueryContext(ctx, `SELECT n.id,n.document_id,n.notification_kind,n.created_at
+		FROM document_notifications n JOIN documents d ON d.id=n.document_id JOIN physical_files f ON f.id=d.physical_file_id
+		WHERE NOT EXISTS(SELECT 1 FROM notification_receipts WHERE notification_id=n.id AND user_id=?)
+		AND `+memberVisibleDocumentSQL+` ORDER BY n.created_at DESC,n.id LIMIT 100`, principal.User.ID, principal.User.ID, principal.User.ID, principal.User.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -232,15 +235,14 @@ func (service *Service) Acknowledge(ctx context.Context, principal domain.Princi
 		return err
 	}
 	return service.Identity.AuthorizedWrite(ctx, principal, "", func(transaction *sql.Tx, current domain.Principal) error {
-		var libraryID string
-		err := transaction.QueryRowContext(ctx, "SELECT library_id FROM documents d JOIN document_notifications n ON n.document_id=d.id WHERE n.id=?", noticeID).Scan(&libraryID)
+		var notice string
+		err := transaction.QueryRowContext(ctx, `SELECT n.id FROM document_notifications n
+			JOIN documents d ON d.id=n.document_id JOIN physical_files f ON f.id=d.physical_file_id
+			WHERE n.id=? AND `+memberVisibleDocumentSQL, noticeID, current.User.ID, current.User.ID, current.User.ID).Scan(&notice)
 		if err == sql.ErrNoRows {
 			return notFound()
 		}
 		if err != nil {
-			return err
-		}
-		if err = service.require(ctx, transaction, current, libraryID, "documents.read"); err != nil {
 			return err
 		}
 		_, err = transaction.ExecContext(ctx, "INSERT INTO notification_receipts VALUES(?,?,?) ON CONFLICT DO NOTHING", noticeID, current.User.ID, now())
@@ -530,7 +532,7 @@ func (service *Service) Duplicates(ctx context.Context, principal domain.Princip
 		return nil, err
 	}
 	duplicates := []Duplicate{}
-	rows, err := service.Database.Reader.QueryContext(ctx, "SELECT v.sha256,count(*) FROM physical_files f JOIN content_versions v ON v.id=f.current_content_version_id JOIN documents d ON d.physical_file_id=f.id WHERE f.library_id=? AND d.deleted_at IS NULL AND "+visibleDocumentSQL+" GROUP BY v.sha256 HAVING count(*)>1 ORDER BY v.sha256 LIMIT 100", libraryID, principal.User.ID, principal.User.ID)
+	rows, err := service.Database.Reader.QueryContext(ctx, "SELECT v.sha256,count(*) FROM physical_files f JOIN content_versions v ON v.id=f.current_content_version_id JOIN documents d ON d.physical_file_id=f.id WHERE f.library_id=? AND "+activeVisibleDocumentSQL+" GROUP BY v.sha256 HAVING count(*)>1 ORDER BY v.sha256 LIMIT 100", libraryID, principal.User.ID, principal.User.ID)
 	if err != nil {
 		return nil, err
 	}

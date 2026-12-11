@@ -209,9 +209,10 @@ func (service *Service) Authenticate(ctx context.Context, token string, touch bo
 		return principal, err
 	}
 	// Most reads must not queue behind a long-running writer. A session needs
-	// a durable touch only once per minute; when the writer is busy, the next
+	// durable touches spaced by up to one minute; when the writer is busy, the next
 	// request retries. Authentication itself is always checked on the WAL reader.
-	if principal.LastActivityAt > domain.Timestamp(service.Now().Add(-time.Minute)) {
+	touchInterval := min(time.Minute, time.Duration(service.Config.SessionIdleMinutes)*time.Minute/2)
+	if principal.LastActivityAt > domain.Timestamp(service.Now().Add(-touchInterval)) {
 		return principal, nil
 	}
 	touchCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
@@ -220,7 +221,7 @@ func (service *Service) Authenticate(ctx context.Context, token string, touch bo
 		if _, err := service.LoadPrincipal(touchCtx, transaction, principal.TokenDigest); err != nil {
 			return err
 		}
-		_, err := transaction.ExecContext(touchCtx, "UPDATE sessions SET last_activity_at=? WHERE id=? AND last_activity_at<?", domain.Timestamp(service.Now()), principal.SessionID, domain.Timestamp(service.Now().Add(-time.Minute)))
+		_, err := transaction.ExecContext(touchCtx, "UPDATE sessions SET last_activity_at=? WHERE id=? AND last_activity_at<=?", domain.Timestamp(service.Now()), principal.SessionID, domain.Timestamp(service.Now().Add(-touchInterval)))
 		return err
 	})
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {

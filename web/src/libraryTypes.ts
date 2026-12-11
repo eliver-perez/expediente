@@ -21,7 +21,7 @@ export const diagnosticLabel: Record<string, string> = {
   FILE_NOT_INDEXABLE: 'La biblioteca rechaza archivos que no pueden indexarse.',
   FILE_INDEX_DISABLED: 'Extracción omitida por las reglas de archivos vigentes.',
  PATH_ACCESS_DENIED: 'La cuenta del servicio no tiene permiso de lectura en esta ruta.', PATH_NOT_FOUND: 'La ruta dejó de estar disponible durante el recorrido.', SCAN_PARTIAL: 'Recorrido incompleto: consulta las rutas con error en Procesamiento.', USER_CANCELLED: 'Cancelado por el usuario.',
-  LICENSE_FEATURE: 'Tarea pausada: se requiere un módulo de licencia.', LICENSE_READ_ONLY: 'Tarea pausada: la licencia está en solo lectura.', LICENSE_RECOVERY_REQUIRED: 'Tarea pausada: activa o recupera la licencia.',
+  LICENSE_FEATURE: 'Tarea pausada: se requiere un módulo de licencia.', LICENSE_EXPIRED: 'Tarea pausada: renueva la suscripción.', LICENSE_READ_ONLY: 'Tarea pausada: la licencia está en solo lectura.', LICENSE_RECOVERY_REQUIRED: 'Tarea pausada: activa o recupera la licencia.',
   STORAGE_COLLISION: 'Ya existe otro archivo en el destino. No se sobrescribió.',
   STORAGE_UNAVAILABLE: 'No se puede escribir o comprobar el destino.', STORAGE_SPACE: 'El destino no tiene espacio suficiente.',
   STORAGE_INTEGRITY_FAILED: 'La copia no coincide con la huella esperada. Se conserva el temporal.',

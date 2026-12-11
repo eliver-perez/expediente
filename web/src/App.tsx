@@ -8,7 +8,7 @@ import { Libraries } from './Libraries';
 import { Search } from './Search';
 import { Brand } from './Brand';
 import { Account } from './Account';
-import { License, licenseStates } from './License';
+import { License, licenseStateLabel } from './License';
 import { Users } from './Users';
 import { Backups } from './Backups';
 import { Eula } from './Eula';
@@ -47,13 +47,15 @@ export function App() {
     if (!user) return;
     const check = () => { void refreshSession().catch(error => { if (!(error instanceof APIError && error.status === 401)) setError(message(error)); }); };
     const interval = window.setInterval(check, 30_000);
-    let lastActivity = Date.now();
-    const activity = () => {
-      if (Date.now() - lastActivity < 60_000) return;
-      lastActivity = Date.now(); void api('/account').catch(() => { /* API handles session invalidation. */ });
+    let lastActivity = -Infinity;
+    const activity = (event: Event) => {
+      const now = performance.now();
+      if (!event.isTrusted || (event instanceof KeyboardEvent && event.repeat) || now - lastActivity < 10_000) return;
+      lastActivity = now;
+      void api('/auth/activity', { method: 'POST' }).catch(() => { /* API handles session invalidation. */ });
     };
-    window.addEventListener('focus', check); window.addEventListener('pointerdown', activity); window.addEventListener('keydown', activity);
-    return () => { window.clearInterval(interval); window.removeEventListener('focus', check); window.removeEventListener('pointerdown', activity); window.removeEventListener('keydown', activity); };
+    window.addEventListener('focus', check); window.addEventListener('license-access-changed', check); window.addEventListener('pointerdown', activity); window.addEventListener('keydown', activity);
+    return () => { window.clearInterval(interval); window.removeEventListener('focus', check); window.removeEventListener('license-access-changed', check); window.removeEventListener('pointerdown', activity); window.removeEventListener('keydown', activity); };
   }, [user?.id, refreshSession]);
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('');
@@ -77,14 +79,16 @@ export function App() {
     </div></section>
   </main>;
   const can = (permission: string) => user.permissions.includes(permission);
-  const locked = !!license && !license.read_allowed;
+  const locked = !license?.read_allowed;
+  const canRestore = !!license?.write_allowed && can('restore.manage');
+  const essential = ['/account', '/admin/users', '/admin/access', '/admin/license', '/admin/backups'];
   const links = [{ path: '/admin/dashboard', label: 'Dashboard', available: can('system.configure') }, { path: '/libraries', label: 'Bibliotecas', available: true }, { path: '/search', label: 'Buscar documentos', available: true }, { path: '/account', label: 'Mi cuenta', available: true },
     { path: '/admin/users', label: 'Usuarios', available: can('users.manage') },
     { path: '/admin/access', label: 'Accesos', available: can('sessions.read_all') && can('authentication_attempts.read') },
     { path: '/admin/events', label: 'Eventos', available: can('audit.read_global') },
     { path: '/admin/errors', label: 'Registro de errores', available: can('system.configure') },
     { path: '/admin/settings', label: 'Ajustes', available: can('system.configure') },
-    { path: '/admin/backups', label: 'Respaldos y restauración', available: can('backup.manage') || can('restore.manage') },
+    { path: '/admin/backups', label: canRestore ? 'Respaldos y restauración' : 'Respaldos', available: can('backup.manage') || canRestore },
     { path: '/admin/license', label: 'Licencia', available: can('license.manage') }];
   let content = <Account user={user} onPasswordChanged={() => endSession('Contraseña actualizada. Inicia sesión con tu nueva contraseña.')} />;
   // Activation must remain reachable while acceptance is pending. Every other
@@ -93,7 +97,7 @@ export function App() {
   else if (!eulaAccepted) content = <Eula onAccepted={refreshSession} onRejected={logout} canAccept={can('license.manage')} />;
   else if (path === '/admin/about') content = <About />;
   else if (path === '/admin/eula') content = <Eula onAccepted={refreshSession} onRejected={logout} canAccept={can('license.manage')} />;
-  else if (locked && path !== '/admin/license') content = <section className="card"><h1>AIDEX no está activado</h1><p>Esta instalación necesita una licencia válida para utilizar sus bibliotecas y expedientes. Los documentos almacenados permanecen intactos.</p>{can('license.manage') ? <button onClick={() => navigate('/admin/license')}>Administrar licencia</button> : <p>Solicita al administrador que active esta instalación.</p>}</section>;
+  else if (locked && !essential.includes(path)) content = <section className="card"><h1>Funciones documentales suspendidas</h1><p>{license?.state === 'expired' ? 'Terminó el periodo de tolerancia. Renueva la suscripción para volver a consultar y gestionar documentos.' : 'Activa una licencia válida para acceder a las bibliotecas y expedientes.'}</p>{can('license.manage') ? <button onClick={() => navigate('/admin/license')}>Administrar licencia</button> : <p>Contacta al administrador de esta instalación.</p>}</section>;
   else if (path === '/libraries') content = <Libraries user={user} />;
   else if (path === '/search') content = <Search />;
   else if (path === '/admin/users' && can('users.manage')) content = <Users currentUser={user} refreshSession={refreshSession} />;
@@ -101,11 +105,11 @@ export function App() {
   else if (path === '/admin/events' && can('audit.read_global')) content = <Events />;
   else if (path === '/admin/dashboard' && can('system.configure')) content = <Suspense fallback={<p role="status">Preparando Dashboard…</p>}><Dashboard /></Suspense>;
   else if (path === '/admin/errors' && can('system.configure')) content = <SystemErrors />;
-  else if (path === '/admin/backups' && (can('backup.manage') || can('restore.manage'))) content = <Backups canBackup={can('backup.manage')} canRestore={can('restore.manage')} />;
+  else if (path === '/admin/backups' && (can('backup.manage') || canRestore)) content = <Backups canBackup={can('backup.manage')} canRestore={canRestore} />;
   else if (isSettingsPath(path) && can('system.configure')) content = <Settings path={path} navigate={navigate} />;
   else if (path === '/admin/license' && can('license.manage')) content = <License onChange={refreshSession} />;
   else if (path.startsWith('/admin/')) content = <Notice text="No tienes permiso para consultar esta página." />;
-  return <div className="app-layout"><aside className="sidebar"><Brand dark variant="vertical" className="sidebar-brand" />{eulaAccepted ? <><button className="secondary mobile-nav-toggle" type="button" aria-expanded={mobileMenu} aria-controls="main-nav" onClick={() => setMobileMenu(!mobileMenu)}>Menú</button><p className="nav-label">ESPACIO DE TRABAJO</p><nav id="main-nav" className={mobileMenu ? 'is-open' : ''} aria-label="Principal">{links.filter(link => !locked || link.path === '/admin/license').filter(link => link.available).map(link => <a key={link.path} href={link.path} aria-current={(path === link.path || link.path === '/admin/settings' && isSettingsPath(path)) ? 'page' : undefined} onClick={event => { event.preventDefault(); setError(''); setMobileMenu(false); navigate(link.path); }}>{link.label}</a>)}<a href="/admin/about" aria-current={path === '/admin/about' ? 'page' : undefined} onClick={event => { event.preventDefault(); setMobileMenu(false); navigate('/admin/about'); }}>Acerca de AIDEX</a></nav></> : can('license.manage') && <nav aria-label="Administración de activación"><a href="/admin/license" onClick={event => { event.preventDefault(); navigate('/admin/license'); }}>Administrar licencia</a><a href="/admin/eula" onClick={event => { event.preventDefault(); navigate('/admin/eula'); }}>Leer contrato</a></nav>}</aside>
-    <div className="workspace"><header className="topbar"><Brand className="topbar-brand" /><div><span className="user-name">{user.display_name}</span><button className="secondary" disabled={busy} onClick={() => void logout()}>Cerrar sesión</button></div></header><main className="main-content"><Notice text={error} />{license && (license.state !== "active" && license.state !== "development" || license.clock_warning) && <div className="license-banner" role="status">Licencia: {licenseStates[license.state] || license.state}. {license.clock_warning ? "Revisa la fecha del equipo. " : ""}{!license.write_allowed ? "Las modificaciones documentales están suspendidas. " : ""}{can("license.manage") && <a href="/admin/license" onClick={event => { event.preventDefault(); navigate("/admin/license"); }}>Administrar licencia</a>}</div>}{content}</main><footer className="workspace-footer">AIDEX · Tu biblioteca digital, ordenada y al alcance.</footer></div>
+  return <div className="app-layout"><aside className="sidebar"><Brand dark variant="vertical" className="sidebar-brand" />{eulaAccepted ? <><button className="secondary mobile-nav-toggle" type="button" aria-expanded={mobileMenu} aria-controls="main-nav" onClick={() => setMobileMenu(!mobileMenu)}>Menú</button><p className="nav-label">ESPACIO DE TRABAJO</p><nav id="main-nav" className={mobileMenu ? 'is-open' : ''} aria-label="Principal">{links.filter(link => !locked || essential.includes(link.path)).filter(link => link.available).map(link => <a key={link.path} href={link.path} aria-current={(path === link.path || link.path === '/admin/settings' && isSettingsPath(path)) ? 'page' : undefined} onClick={event => { event.preventDefault(); setError(''); setMobileMenu(false); navigate(link.path); }}>{link.label}</a>)}<a href="/admin/about" aria-current={path === '/admin/about' ? 'page' : undefined} onClick={event => { event.preventDefault(); setMobileMenu(false); navigate('/admin/about'); }}>Acerca de AIDEX</a></nav></> : can('license.manage') && <nav aria-label="Administración de activación"><a href="/admin/license" onClick={event => { event.preventDefault(); navigate('/admin/license'); }}>Administrar licencia</a><a href="/admin/eula" onClick={event => { event.preventDefault(); navigate('/admin/eula'); }}>Leer contrato</a></nav>}</aside>
+    <div className="workspace"><header className="topbar"><Brand className="topbar-brand" /><div><span className="user-name">{user.display_name}</span><button className="secondary" disabled={busy} onClick={() => void logout()}>Cerrar sesión</button></div></header><main className="main-content"><Notice text={error} />{license && (license.state !== "active" && license.state !== "development" || license.clock_warning) && <div className="license-banner" role="status">Licencia: {licenseStateLabel(license.state, license.read_allowed)}. {license.clock_warning ? "Revisa la fecha del equipo. " : ""}{!license.read_allowed ? "Las funciones documentales están suspendidas. " : !license.write_allowed ? "Las modificaciones documentales están suspendidas. " : ""}{can("license.manage") && <a href="/admin/license" onClick={event => { event.preventDefault(); navigate("/admin/license"); }}>Administrar licencia</a>}</div>}{content}</main><footer className="workspace-footer">AIDEX · Tu biblioteca digital, ordenada y al alcance.</footer></div>
   </div>;
 }

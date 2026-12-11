@@ -49,7 +49,7 @@ func (s *Server) entityDeletion(w http.ResponseWriter, r *http.Request, p domain
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/retry") {
-		result, err := s.libraries.RetryDeletionCleanup(r.Context(), p, id)
+		result, err := s.libraries.RetryDeletionCleanup(r.Context(), p, id, metadata(r))
 		s.libraryResult(w, r, 200, result, err)
 		return
 	}

@@ -23,17 +23,6 @@ import (
 
 var extensionPattern = regexp.MustCompile(`^\.[a-zA-Z0-9]{1,10}$`)
 
-func activeLicense(ctx context.Context, license *licensing.Client) error {
-	status, err := license.Status(ctx)
-	if err != nil {
-		return err
-	}
-	if status.State == "active" || status.State == "grace" || (status.State == "development" && licensing.DevelopmentEnabled()) {
-		return nil
-	}
-	return domain.Failure("RESTORE_LICENSE_REQUIRED", "Se necesita una licencia válida y activa en esta instalación para restaurar.", 403)
-}
-
 func safeDirectory(path string) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("destination must be absolute")
@@ -64,7 +53,7 @@ func (s *Service) ScheduleRestore(ctx context.Context, id, destination, actor st
 }
 
 func (s *Service) ScheduleRestoreWithMappings(ctx context.Context, id, destination string, mappings map[string]string, actor string, license *licensing.Client, request ...domain.RequestMetadata) (Operation, error) {
-	if err := activeLicense(ctx, license); err != nil {
+	if err := license.Check(ctx, licensing.RestoreDocuments); err != nil {
 		return Operation{}, err
 	}
 	s.mu.Lock()
@@ -187,12 +176,12 @@ func (s *Service) ApplyPending(ctx context.Context, license *licensing.Client) e
 		if committed {
 			continue
 		}
-		if err := activeLicense(ctx, license); err != nil {
+		if err := license.Check(ctx, licensing.RestoreDocuments); err != nil {
 			// Keep the prepared operation for a later valid activation. The normal
 			// administration UI must remain available for recovery.
 			continue
 		}
-		if err = s.apply(ctx, &op); err != nil {
+		if err = s.apply(ctx, &op, license); err != nil {
 			op.State = "attention"
 			op.Stage = "Restauración detenida; revisar diagnóstico"
 			op.Error = err.Error()
@@ -381,7 +370,7 @@ func (s *Service) reconcileCommitted(ctx context.Context, op *Operation) (bool, 
 	return false, err
 }
 
-func (s *Service) apply(ctx context.Context, op *Operation) error {
+func (s *Service) apply(ctx context.Context, op *Operation, license *licensing.Client) error {
 	if _, _, err := restoreAuthority(ctx, s.DB.Reader, op.Actor, false); err != nil {
 		return err
 	}
@@ -422,6 +411,9 @@ func (s *Service) apply(ctx context.Context, op *Operation) error {
 	if err = s.restoreSpace(ctx, *op, pkg, &idx); err != nil {
 		return err
 	}
+	if err = license.Check(ctx, licensing.RestoreDocuments); err != nil {
+		return err
+	}
 	if pkg.Manifest.Kind == "full" {
 		if err = s.prepareFiles(ctx, op, pkg, &idx); err != nil {
 			return err
@@ -442,7 +434,7 @@ func (s *Service) apply(ctx context.Context, op *Operation) error {
 			return err
 		}
 	}
-	if err = s.importLogical(ctx, op, pkg, &idx); err != nil {
+	if err = s.importLogical(ctx, op, pkg, &idx, license); err != nil {
 		return err
 	}
 	op.State = "complete"

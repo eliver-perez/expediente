@@ -220,32 +220,6 @@ func (server *Server) events(writer http.ResponseWriter, request *http.Request, 
 	writeJSON(writer, 200, result)
 }
 
-func (server *Server) event(writer http.ResponseWriter, request *http.Request, principal domain.Principal) {
-	rows, err := server.identity.Database.Reader.QueryContext(request.Context(), "SELECT id,occurred_at,actor_kind,actor_user_id,actor_name,session_id,observed_ip,request_id,event_type,library_id,library_name,document_id,document_name,details_json,search_details_json FROM "+auditTable+" WHERE id=?", request.PathValue("id"))
-	if err != nil {
-		server.fail(writer, request, err)
-		return
-	}
-	items, err := readMaps(rows)
-	if err != nil {
-		server.fail(writer, request, err)
-		return
-	}
-	if len(items) == 0 {
-		server.fail(writer, request, domain.Failure("NOT_FOUND", "No se encontró el evento.", 404))
-		return
-	}
-	item := items[0]
-	var details any
-	if err := json.Unmarshal([]byte(item["details_json"].(string)), &details); err != nil {
-		server.fail(writer, request, err)
-		return
-	}
-	delete(item, "details_json")
-	item["details"] = details
-	writeJSON(writer, 200, item)
-}
-
 func (server *Server) roles(writer http.ResponseWriter, request *http.Request, principal domain.Principal) {
 	rows, err := server.identity.Database.Reader.QueryContext(request.Context(), "SELECT id,name,scope_kind FROM roles WHERE scope_kind='global' ORDER BY name")
 	if err != nil {

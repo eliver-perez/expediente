@@ -219,6 +219,7 @@ func (client *Client) Status(ctx context.Context) (Status, error) {
 		result.GraceUntil = &formatted
 		if !effective.Before(grace) {
 			result.State = "expired"
+			result.ReadAllowed = false
 			result.WriteAllowed = false
 		} else if !effective.Before(expires) {
 			result.State = "grace"

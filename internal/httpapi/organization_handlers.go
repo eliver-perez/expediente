@@ -9,31 +9,53 @@ import (
 
 	"gestor-documental/internal/domain"
 	"gestor-documental/internal/libraries"
+	"gestor-documental/internal/licensing"
 )
 
 func (server *Server) organizationRoutes(mux *http.ServeMux) {
-	routes := map[string]authorizedHandler{
-		"POST /api/v1/documents/{document}/request-incorporation": server.requestIncorporation,
-		"GET /api/v1/documents/{document}/corrections":            server.documentCorrections,
-		"POST /api/v1/documents/{document}/corrections":           server.documentCorrections,
-		"GET /api/v1/libraries/{library}/corrections":             server.libraryCorrections,
-		"POST /api/v1/corrections/{correction}/approve":           server.decideCorrection,
-		"POST /api/v1/corrections/{correction}/reject":            server.decideCorrection,
-		"GET /api/v1/documents/{document}/versions":               server.documentVersions,
-		"POST /api/v1/documents/{document}/replacements":          server.documentVersions,
-		"GET /api/v1/libraries/{library}/categories":              server.catalogList, "POST /api/v1/libraries/{library}/categories": server.catalogSave, "PATCH /api/v1/categories/{entry}": server.catalogSave,
-		"GET /api/v1/libraries/{library}/document-types": server.catalogList, "POST /api/v1/libraries/{library}/document-types": server.catalogSave, "PATCH /api/v1/document-types/{entry}": server.catalogSave,
-		"GET /api/v1/libraries/{library}/templates": server.templateList, "POST /api/v1/libraries/{library}/templates": server.templateSave, "POST /api/v1/templates/{template}/versions": server.templateSave,
-		"GET /api/v1/libraries/{library}/cases": server.caseList, "POST /api/v1/libraries/{library}/cases": server.caseSave, "GET /api/v1/cases/{case}": server.getCase, "PATCH /api/v1/cases/{case}": server.caseSave,
+	for route, handler := range map[string]authorizedHandler{
+		"GET /api/v1/documents/{document}/corrections":    server.documentCorrections,
+		"GET /api/v1/libraries/{library}/corrections":     server.libraryCorrections,
+		"GET /api/v1/documents/{document}/versions":       server.documentVersions,
+		"GET /api/v1/libraries/{library}/categories":      server.catalogList,
+		"GET /api/v1/libraries/{library}/document-types":  server.catalogList,
+		"GET /api/v1/libraries/{library}/templates":       server.templateList,
+		"GET /api/v1/libraries/{library}/cases":           server.caseList,
+		"GET /api/v1/cases/{case}":                        server.getCase,
 		"GET /api/v1/libraries/{library}/exercises":       server.caseExercises,
 		"GET /api/v1/libraries/{library}/case-statistics": server.caseStatistics,
-		"GET /api/v1/cases/{case}/requirements":           server.caseRequirements, "POST /api/v1/cases/{case}/initialize-requirements": server.initializeCase, "PATCH /api/v1/cases/{case}/requirements/{requirement}": server.updateRequirement,
-		"PATCH /api/v1/documents/{document}/classification": server.classifyDocument, "POST /api/v1/documents/{document}/associate": server.classifyDocument, "POST /api/v1/documents/{document}/reassign": server.classifyDocument, "POST /api/v1/documents/{document}/cancel": server.cancelUpload,
+		"GET /api/v1/cases/{case}/requirements":           server.caseRequirements,
 		"POST /api/v1/libraries/{library}/naming-preview": server.namingPreview,
-		"GET /api/v1/libraries/{library}/upload-batches":  server.uploadBatches, "POST /api/v1/libraries/{library}/upload-batches": server.createBatch, "GET /api/v1/upload-batches/{batch}/items": server.batchItems, "GET /api/v1/upload-batches/{batch}": server.getBatch, "POST /api/v1/upload-batches/{batch}/files": server.uploadFile,
+		"GET /api/v1/libraries/{library}/upload-batches":  server.uploadBatches,
+		"GET /api/v1/upload-batches/{batch}/items":        server.batchItems,
+		"GET /api/v1/upload-batches/{batch}":              server.getBatch,
+	} {
+		mux.HandleFunc(route, server.protected("", licensing.ReadDocuments, handler))
 	}
-	for route, handler := range routes {
-		mux.HandleFunc(route, server.protected("", true, handler))
+	for route, handler := range map[string]authorizedHandler{
+		"POST /api/v1/documents/{document}/request-incorporation": server.requestIncorporation,
+		"POST /api/v1/documents/{document}/corrections":           server.documentCorrections,
+		"POST /api/v1/corrections/{correction}/approve":           server.decideCorrection,
+		"POST /api/v1/corrections/{correction}/reject":            server.decideCorrection,
+		"POST /api/v1/documents/{document}/replacements":          server.documentVersions,
+		"POST /api/v1/libraries/{library}/categories":             server.catalogSave,
+		"PATCH /api/v1/categories/{entry}":                        server.catalogSave,
+		"POST /api/v1/libraries/{library}/document-types":         server.catalogSave,
+		"PATCH /api/v1/document-types/{entry}":                    server.catalogSave,
+		"POST /api/v1/libraries/{library}/templates":              server.templateSave,
+		"POST /api/v1/templates/{template}/versions":              server.templateSave,
+		"POST /api/v1/libraries/{library}/cases":                  server.caseSave,
+		"PATCH /api/v1/cases/{case}":                              server.caseSave,
+		"POST /api/v1/cases/{case}/initialize-requirements":       server.initializeCase,
+		"PATCH /api/v1/cases/{case}/requirements/{requirement}":   server.updateRequirement,
+		"PATCH /api/v1/documents/{document}/classification":       server.classifyDocument,
+		"POST /api/v1/documents/{document}/associate":             server.classifyDocument,
+		"POST /api/v1/documents/{document}/reassign":              server.classifyDocument,
+		"POST /api/v1/documents/{document}/cancel":                server.cancelUpload,
+		"POST /api/v1/libraries/{library}/upload-batches":         server.createBatch,
+		"POST /api/v1/upload-batches/{batch}/files":               server.uploadFile,
+	} {
+		mux.HandleFunc(route, server.protected("", licensing.WriteDocuments, handler))
 	}
 }
 func catalogKind(request *http.Request) string {

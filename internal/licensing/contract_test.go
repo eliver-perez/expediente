@@ -134,14 +134,34 @@ func TestSubscriptionExclusiveBoundariesClockAndPerpetualOffline(t *testing.T) {
 	claims.ExpiresAt = &text
 	claims.GraceDays = 15
 	importClaims(t, client, private, claims)
+	ctx := context.Background()
 	for _, tc := range []struct {
-		time  time.Time
+		at    time.Time
 		state string
-	}{{expiry.Add(-time.Nanosecond), "active"}, {expiry, "grace"}, {expiry.Add(15*24*time.Hour - time.Nanosecond), "grace"}, {expiry.Add(15 * 24 * time.Hour), "expired"}} {
-		client.Now = func() time.Time { return tc.time }
-		status, err := client.Status(context.Background())
-		if err != nil || status.State != tc.state {
+	}{
+		{expiry.Add(-time.Nanosecond), "active"},
+		{expiry, "grace"},
+		{expiry.Add(15*24*time.Hour - time.Nanosecond), "grace"},
+		{expiry.Add(15 * 24 * time.Hour), "expired"},
+	} {
+		client.Now = func() time.Time { return tc.at }
+		status, err := client.Status(ctx)
+		open := tc.state != "expired"
+		if err != nil || status.State != tc.state || status.ReadAllowed != open || status.WriteAllowed != open || status.RestoreAllowed() != open {
 			t.Fatalf("%s: %+v %v", tc.state, status, err)
+		}
+		for _, op := range []Operation{ReadDocuments, WriteDocuments, VerifyIntegrity, RestoreDocuments, BackupExport, SecurityAdministration} {
+			err := client.Check(ctx, op)
+			switch {
+			case open || op == BackupExport || op == SecurityAdministration:
+				if err != nil {
+					t.Fatal(tc.state, op, err)
+				}
+			case op == RestoreDocuments:
+				expectCode(t, err, "RESTORE_LICENSE_REQUIRED")
+			default:
+				expectCode(t, err, "LICENSE_EXPIRED")
+			}
 		}
 	}
 	client.ObserveClock(context.Background())
@@ -150,12 +170,6 @@ func TestSubscriptionExclusiveBoundariesClockAndPerpetualOffline(t *testing.T) {
 	if status.State != "expired" || !status.ClockWarning {
 		t.Fatal("clock rollback extended grace", status)
 	}
-	for _, op := range []Operation{ReadDocuments, VerifyIntegrity, BackupExport, SecurityAdministration} {
-		if err := client.Check(context.Background(), op); err != nil {
-			t.Fatal(err)
-		}
-	}
-	expectCode(t, client.Check(context.Background(), WriteDocuments), "LICENSE_READ_ONLY")
 	restarted, err := New(client.Database, client.stateDirectory, client.Options)
 	if err != nil {
 		t.Fatal(err)
@@ -165,12 +179,22 @@ func TestSubscriptionExclusiveBoundariesClockAndPerpetualOffline(t *testing.T) {
 	if status.State != "expired" || !status.ClockWarning {
 		t.Fatal("restart lost clock high-water")
 	}
+	renewedAt := expiry.Add(16 * 24 * time.Hour)
+	client.Now = func() time.Time { return renewedAt }
+	claims.IssuedAt = renewedAt.Format(time.RFC3339)
+	claims.Revision++
+	renewedExpiry := renewedAt.AddDate(0, 1, 0).Format(time.RFC3339)
+	claims.ExpiresAt = &renewedExpiry
+	status = importClaims(t, client, private, claims)
+	if !status.ReadAllowed || !status.WriteAllowed || !status.RestoreAllowed() || status.State != "active" {
+		t.Fatal("signed renewal did not resume operation", status)
+	}
 	perpetual, key := testClient(t)
 	forever := testClaims(perpetual)
 	importClaims(t, perpetual, key, forever)
 	perpetual.Now = func() time.Time { return expiry.AddDate(50, 0, 0) }
 	status, _ = perpetual.Status(context.Background())
-	if status.State != "active" || !status.WriteAllowed || status.MaintenanceUntil != nil {
+	if status.State != "active" || !status.ReadAllowed || !status.WriteAllowed || !status.RestoreAllowed() || status.MaintenanceUntil != nil {
 		t.Fatal("perpetual use expired")
 	}
 	if err = perpetual.AllowsRelease(context.Background(), forever.EntitledReleaseUntil); err != nil {

@@ -12,14 +12,14 @@ import (
 )
 
 func (server *Server) licenseRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/license", server.protected("license.manage", true, server.licenseStatus))
+	mux.HandleFunc("GET /api/v1/license", server.setup("license.manage", server.licenseStatus))
 	for _, action := range []string{"activate", "refresh", "deactivate"} {
-		mux.HandleFunc("POST /api/v1/license/"+action, server.protected("license.manage", true, server.licenseOnline(action)))
+		mux.HandleFunc("POST /api/v1/license/"+action, server.setup("license.manage", server.licenseOnline(action)))
 	}
-	mux.HandleFunc("POST /api/v1/license/offline-requests", server.protected("license.manage", true, server.licenseOffline))
-	mux.HandleFunc("POST /api/v1/license/import", server.protected("license.manage", true, server.licenseImport))
-	mux.HandleFunc("GET /api/v1/license/artifacts", server.protected("license.manage", true, server.licenseArtifacts))
-	mux.HandleFunc("GET /api/v1/license/artifacts/{id}", server.protected("license.manage", true, server.licenseArtifact))
+	mux.HandleFunc("POST /api/v1/license/offline-requests", server.setup("license.manage", server.licenseOffline))
+	mux.HandleFunc("POST /api/v1/license/import", server.setup("license.manage", server.licenseImport))
+	mux.HandleFunc("GET /api/v1/license/artifacts", server.setup("license.manage", server.licenseArtifacts))
+	mux.HandleFunc("GET /api/v1/license/artifacts/{id}", server.setup("license.manage", server.licenseArtifact))
 }
 func (server *Server) licenseAuthorization(principal domain.Principal) licensing.Authorization {
 	return func(ctx context.Context, transaction *sql.Tx) (domain.Principal, error) {

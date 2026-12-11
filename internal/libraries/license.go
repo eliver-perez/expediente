@@ -8,9 +8,19 @@ import (
 )
 
 func licenseBlocked(err error) bool {
-	return err != nil && strings.HasPrefix(failureCode(err), "LICENSE_")
+	code := failureCode(err)
+	return err != nil && (strings.HasPrefix(code, "LICENSE_") || code == "ACTIVATION_DEACTIVATED")
 }
 func (service *Service) jobLicense(ctx context.Context, query storage.Querier, job Job) error {
+	if job.Kind == "materialize" {
+		var state string
+		if err := query.QueryRowContext(ctx, "SELECT state FROM materializations WHERE id=?", job.Version).Scan(&state); err != nil {
+			return err
+		}
+		if state == "committed" || state == "cleaned" {
+			return nil
+		}
+	}
 	if err := activeLibrary(ctx, query, job.LibraryID); err != nil {
 		return err
 	}

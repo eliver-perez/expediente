@@ -13,6 +13,7 @@ import (
 
 	"gestor-documental/internal/audit"
 	"gestor-documental/internal/domain"
+	"gestor-documental/internal/licensing"
 )
 
 func stringValue(v any) string {
@@ -98,7 +99,7 @@ func decodeTable(ctx context.Context, pkg *Package, name string, visit func(map[
 	return nil
 }
 
-func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package, idx *restoreIndex) error {
+func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package, idx *restoreIndex, license *licensing.Client) error {
 	// Restore under one transaction, deferring cyclic references until validation.
 	tx, err := s.DB.Writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -110,6 +111,9 @@ func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package
 	}
 	display, hash, err := restoreAuthority(ctx, tx, op.Actor, true)
 	if err != nil {
+		return err
+	}
+	if err = license.CheckLocked(ctx, tx, licensing.RestoreDocuments); err != nil {
 		return err
 	}
 	// Local identities cannot authorize cleanup against the newly imported installation.
@@ -187,6 +191,9 @@ func (s *Service) importLogical(ctx context.Context, op *Operation, pkg *Package
 		return err
 	}
 	if err = audit.Append(ctx, tx, time.Now(), audit.Event{Type: "backup.restore_committed", SystemActor: true, Metadata: eventMetadata(op.Metadata), Details: map[string]any{"operation_id": op.ID, "kind": pkg.Manifest.Kind, "requested_by": op.Actor, "recovery_user": newUser, "user_agent": op.Metadata.UserAgent}}); err != nil {
+		return err
+	}
+	if err = license.Check(ctx, licensing.RestoreDocuments); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

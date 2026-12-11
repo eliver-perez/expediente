@@ -49,6 +49,9 @@ export async function api<T>(path: string, options: { method?: string; body?: un
       if (response.status === 401 && path !== '/auth/login') {
         setCSRF(''); window.dispatchEvent(new CustomEvent('session-ended', { detail: failure }));
       }
+      if (['LICENSE_EXPIRED', 'LICENSE_READ_ONLY', 'ACTIVATION_DEACTIVATED', 'LICENSE_RECOVERY_REQUIRED', 'RESTORE_LICENSE_REQUIRED'].includes(failure.code)) {
+        window.dispatchEvent(new Event('license-access-changed'));
+      }
       throw failure;
     }
     if (response.status === 204) return undefined as T;

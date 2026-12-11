@@ -2,6 +2,7 @@ package libraries
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"gestor-documental/internal/domain"
 	"strings"
@@ -23,12 +24,17 @@ func (service *Service) DuplicateGroups(ctx context.Context, p domain.Principal,
 	if err != nil {
 		return result, err
 	}
-	selection := `SELECT v.sha256 AS hash,count(*) AS copies,min(v.size_bytes) AS size,count(DISTINCT f.library_id) AS libraries FROM physical_files f JOIN content_versions v ON v.id=f.current_content_version_id JOIN documents d ON d.physical_file_id=f.id WHERE EXISTS(SELECT 1 FROM library_role_assignments a JOIN role_permissions p USING(role_id) WHERE a.library_id=f.library_id AND a.user_id=? AND p.permission_key='documents.read') AND d.deleted_at IS NULL AND ` + visibleDocumentSQL + ` GROUP BY v.sha256 HAVING count(*)>1 AND sum((f.library_id=?)::int)>0`
+	selection := `SELECT v.sha256 AS hash,count(*) AS copies,min(v.size_bytes) AS size,count(DISTINCT f.library_id) AS libraries FROM physical_files f JOIN content_versions v ON v.id=f.current_content_version_id JOIN documents d ON d.physical_file_id=f.id WHERE ` + memberVisibleDocumentSQL + ` GROUP BY v.sha256 HAVING count(*)>1 AND sum((f.library_id=?)::int)>0`
 	args := []any{p.User.ID, p.User.ID, p.User.ID, libraryID}
-	if err = service.Database.Reader.QueryRowContext(ctx, "SELECT count(*),coalesce(sum(copies),0) FROM ("+selection+")", args...).Scan(&result.Groups, &result.Files); err != nil {
+	tx, err := service.Database.Reader.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
 		return result, err
 	}
-	rows, err := service.Database.Reader.QueryContext(ctx, "SELECT hash,copies,size,libraries FROM ("+selection+") WHERE hash>? ORDER BY hash LIMIT 26", append(args, after.ID)...)
+	defer tx.Rollback()
+	if err = tx.QueryRowContext(ctx, "SELECT count(*),coalesce(sum(copies),0) FROM ("+selection+")", args...).Scan(&result.Groups, &result.Files); err != nil {
+		return result, err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT hash,copies,size,libraries FROM ("+selection+") WHERE hash>? ORDER BY hash LIMIT 26", append(args, after.ID)...)
 	if err != nil {
 		return result, err
 	}
@@ -62,7 +68,11 @@ func (service *Service) DuplicateDocuments(ctx context.Context, p domain.Princip
 	if err != nil {
 		return result, err
 	}
-	rows, err := service.Database.Reader.QueryContext(ctx, `SELECT d.id FROM documents d JOIN physical_files f ON f.id=d.physical_file_id JOIN content_versions v ON v.id=f.current_content_version_id WHERE EXISTS(SELECT 1 FROM library_role_assignments a JOIN role_permissions p USING(role_id) WHERE a.library_id=f.library_id AND a.user_id=? AND p.permission_key='documents.read') AND v.sha256=? AND d.deleted_at IS NULL AND d.id>? AND `+visibleDocumentSQL+` ORDER BY d.id LIMIT 26`, p.User.ID, strings.ToLower(hash), after.ID, p.User.ID, p.User.ID)
+	rows, err := service.Database.Reader.QueryContext(ctx, `WITH candidates AS (
+		SELECT d.id,d.library_id FROM documents d JOIN physical_files f ON f.id=d.physical_file_id
+		JOIN content_versions v ON v.id=f.current_content_version_id WHERE v.sha256=? AND `+memberVisibleDocumentSQL+`)
+		SELECT id FROM candidates WHERE id>? AND EXISTS(SELECT 1 FROM candidates WHERE library_id=?)
+		AND (SELECT count(*) FROM candidates)>1 ORDER BY id LIMIT 26`, strings.ToLower(hash), p.User.ID, p.User.ID, p.User.ID, after.ID, libraryID)
 	if err != nil {
 		return result, err
 	}
@@ -86,6 +96,9 @@ func (service *Service) DuplicateDocuments(ctx context.Context, p domain.Princip
 	}
 	for _, id := range ids {
 		document, err := service.Document(ctx, p, id)
+		if code := failureCode(err); err != nil && (code == "NOT_FOUND" || code == "LIBRARY_ARCHIVED") {
+			continue // The library may have been archived after the page snapshot.
+		}
 		if err != nil {
 			return result, err
 		}

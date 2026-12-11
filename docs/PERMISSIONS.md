@@ -32,24 +32,29 @@ extensión opcional del alcance; no se simulan con filtros solo en React.
 Estos son valores propuestos, configurables antes de desplegar. Dar `approve_own`
 no concede `approve`; exige ambos. Crear roles/asignaciones exige no poder elevar
 privilegios fuera del alcance concedido. Un gestor no se concede a sí mismo un
-permiso global ni una biblioteca ajena. El permiso de auditor no concede lectura
-del PDF ni viceversa. Para ver consultas exactas se requieren lectura de bitácora
-y `audit.search_details` en las bibliotecas consultadas; eventos globales con
-múltiples bibliotecas se presentan solo a auditores autorizados para todas ellas.
+permiso global ni una biblioteca ajena. El permiso `audit.read_global` permite
+consultar eventos y búsquedas de todas las bibliotecas. En el ámbito de biblioteca,
+se exige `audit.read_library` y, para consultas exactas, también
+`audit.search_details` en cada biblioteca consultada. El alcance de auditoría es
+independiente de los permisos para abrir o descargar documentos y del permiso
+`storage.view_paths`, que habilita las rutas en el ámbito concedido. Los listados,
+detalles, filtros y consultas aplican los mismos permisos. Las bibliotecas
+archivadas conservan su historial para la auditoría autorizada.
 
 ## Permisos globales
 
 | Perfil | Permisos iniciales |
 | --- | --- |
 | Administrador de instalación | `users.manage`, `users.reset_password`, `sessions.revoke`, `libraries.create`, `permissions.manage_global`, `license.manage`, `system.configure`, `backup.manage`, `restore.manage` |
-| Auditor de accesos de organización | `sessions.read_all`, `authentication_attempts.read`, `audit.read_global` |
+| Auditor de accesos de organización | `sessions.read_all`, `authentication_attempts.read` |
+| Auditor de eventos | `audit.read_global` |
 | Cualquier usuario autenticado | Mi cuenta, cambiar su contraseña actual, historial de sesiones propio, cerrar su sesión |
 
 Restaurar exige control local adicional y mantenimiento; el permiso no permite
 sobrescribir silenciosamente la instalación por una petición remota. Administrador
 de instalación puede asignar gestores, acción auditada; no recibe acceso documental
 por su título. La exportación integral/backup es un privilegio sensible, separado
-de `documents.download`; conservarlo en read-only no lo concede a cualquier usuario.
+de `documents.download` y disponible con `backup.manage` durante una suspensión documental.
 
 ## Capacidades y políticas adicionales
 

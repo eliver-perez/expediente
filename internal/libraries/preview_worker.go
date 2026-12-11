@@ -13,6 +13,7 @@ import (
 
 	"gestor-documental/internal/diagnostics"
 	"gestor-documental/internal/domain"
+	"gestor-documental/internal/licensing"
 	"gestor-documental/internal/previews"
 	"gestor-documental/internal/storage"
 )
@@ -68,7 +69,11 @@ func (runtime *Runtime) previewWorker(ctx context.Context) {
 			}
 			retryWorkerWrite(ctx, diagnostics.Context{DocumentID: job.DocumentID, Operation: "preview"}, func(writeContext context.Context) error {
 				return service.Database.Write(writeContext, func(tx *sql.Tx) error {
-					if _, err := tx.ExecContext(writeContext, "UPDATE preview_cache SET status='error',error_code=? WHERE id=? AND status='generating'", code, job.ID); err != nil {
+					state := "error"
+					if licenseBlocked(err) {
+						state = "queued"
+					}
+					if _, err := tx.ExecContext(writeContext, "UPDATE preview_cache SET status=?,error_code=? WHERE id=? AND status='generating'", state, code, job.ID); err != nil {
 						return err
 					}
 					if _, err := tx.ExecContext(writeContext, "UPDATE private_file_effects SET cleanup=true WHERE kind='preview' AND locator=? AND NOT EXISTS (SELECT 1 FROM preview_cache WHERE id=? AND status='ready')", job.ID+".preview", job.ID); err != nil {
@@ -77,12 +82,18 @@ func (runtime *Runtime) previewWorker(ctx context.Context) {
 					return diagnostics.RecordTx(writeContext, tx, "preview", code, diagnostics.Context{DocumentID: job.DocumentID, Operation: "preview"})
 				})
 			})
+			if licenseBlocked(err) {
+				_ = service.reconcilePrivateFiles(ctx, "preview")
+			}
 		}
 	}
 }
 func (service *Service) claimPreview(ctx context.Context) (previewJob, PreviewSettings, error) {
 	var job previewJob
 	var settings PreviewSettings
+	if err := service.Identity.License.Check(ctx, licensing.ReadDocuments); err != nil {
+		return job, settings, err
+	}
 	err := service.Database.Write(ctx, func(tx *sql.Tx) error {
 		var err error
 		settings, err = previewSettings(ctx, tx)
@@ -99,7 +110,7 @@ func (service *Service) claimPreview(ctx context.Context) (previewJob, PreviewSe
 		if paused {
 			return nil
 		}
-		err = tx.QueryRowContext(ctx, `SELECT id,document_id,content_version_id,source_hash,generator_version,requested_by FROM preview_cache WHERE status='queued' AND EXISTS(SELECT 1 FROM documents d JOIN libraries b ON b.id=d.library_id WHERE d.id=preview_cache.document_id AND b.disabled_at IS NULL) ORDER BY created_at,id LIMIT 1`).Scan(&job.ID, &job.DocumentID, &job.Version, &job.Hash, &job.Generator, &job.RequestedBy)
+		err = tx.QueryRowContext(ctx, `SELECT id,document_id,content_version_id,source_hash,generator_version,requested_by FROM preview_cache WHERE status='queued' AND NOT EXISTS(SELECT 1 FROM private_file_effects e WHERE e.kind='preview' AND e.locator=preview_cache.id||'.preview') AND EXISTS(SELECT 1 FROM documents d JOIN libraries b ON b.id=d.library_id WHERE d.id=preview_cache.document_id AND b.disabled_at IS NULL) ORDER BY created_at,id LIMIT 1`).Scan(&job.ID, &job.DocumentID, &job.Version, &job.Hash, &job.Generator, &job.RequestedBy)
 		if err == sql.ErrNoRows {
 			return nil
 		}
@@ -143,6 +154,9 @@ func (service *Service) recoverPreviews(ctx context.Context) error {
 	return service.reconcilePrivateFiles(ctx, "preview")
 }
 func (service *Service) generatePreview(ctx context.Context, job previewJob, settings PreviewSettings) error {
+	if err := service.Identity.License.Check(ctx, licensing.ReadDocuments); err != nil {
+		return err
+	}
 	principal := domain.Principal{User: domain.User{ID: job.RequestedBy}}
 	// Work was authorized by a request, but permissions and visibility may have
 	// changed while queued. Recheck them before reading any private original.
@@ -265,6 +279,9 @@ func (service *Service) generatePreview(ctx context.Context, job previewJob, set
 	if _, err = service.Database.Writer.ExecContext(ctx, "UPDATE preview_workspaces SET output_identity=? WHERE name=? AND directory_identity=?", id, filepath.Base(directory), dirID); err != nil {
 		return err
 	}
+	if err := service.Identity.License.Check(ctx, licensing.ReadDocuments); err != nil {
+		return err
+	}
 	previewFilesMu.Lock()
 	defer previewFilesMu.Unlock()
 	locator := job.ID + ".preview"
@@ -292,6 +309,9 @@ func (service *Service) generatePreview(ctx context.Context, job previewJob, set
 		return err
 	}
 	err = service.Database.Write(ctx, func(tx *sql.Tx) error {
+		if err := service.Identity.License.Check(ctx, licensing.ReadDocuments); err != nil {
+			return err
+		}
 		if err := service.previewRead(ctx, tx, principal, job.DocumentID, job.Hash); err != nil {
 			return err
 		}

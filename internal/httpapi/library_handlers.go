@@ -8,51 +8,78 @@ import (
 
 	"gestor-documental/internal/domain"
 	"gestor-documental/internal/libraries"
+	"gestor-documental/internal/licensing"
 )
 
 func (server *Server) libraryRoutes(mux *http.ServeMux) {
 	server.organizationRoutes(mux)
 	server.workflowRoutes(mux)
-	routes := map[string]authorizedHandler{
-		"GET /api/v1/libraries/{library}/file-skips":          server.processingTable,
-		"GET /api/v1/libraries/{library}/job-history":         server.processingTable,
-		"GET /api/v1/deletions":                               server.deletionList,
-		"POST /api/v1/libraries/{library}/archive":            server.libraryLifecycle,
-		"POST /api/v1/libraries/{library}/restore":            server.libraryLifecycle,
-		"PUT /api/v1/libraries/{library}/managed-destination": server.managedDestination,
-		"POST /api/v1/roots/{root}/resume":                    server.resumeRoot,
-		"POST /api/v1/libraries/{library}/deletion-plans":     server.planEntityDeletion,
-		"POST /api/v1/roots/{root}/deletion-plans":            server.planEntityDeletion,
-		"GET /api/v1/deletions/{operation}":                   server.entityDeletion,
-		"POST /api/v1/deletions/{operation}/confirm":          server.entityDeletion,
-		"POST /api/v1/deletions/{operation}/retry":            server.entityDeletion,
-		"GET /api/v1/deletions/{operation}/manifest":          server.deletionManifest,
-		"GET /api/v1/libraries/{library}/file-settings":       server.fileConfiguration,
-		"PUT /api/v1/libraries/{library}/file-settings":       server.fileConfiguration,
-		"GET /api/v1/libraries/{library}":                     server.getLibrary, "GET /api/v1/jobs/{job}": server.getJob, "POST /api/v1/storage/path-inspections": server.inspectPath,
-		"GET /api/v1/libraries/{library}/folders": server.libraryFolders,
-		"GET /api/v1/search-events":               server.searchEvents, "GET /api/v1/libraries/{library}/member-candidates": server.memberCandidates,
-		"GET /api/v1/libraries": server.listLibraries, "POST /api/v1/libraries": server.createLibrary, "PATCH /api/v1/libraries/{library}": server.updateLibrary,
-		"GET /api/v1/libraries/{library}/members": server.libraryMembers, "PUT /api/v1/libraries/{library}/members/{user}": server.setLibraryMember,
-		"POST /api/v1/libraries/{library}/root-plans": server.planRoot, "POST /api/v1/libraries/{library}/roots": server.confirmRoot, "POST /api/v1/libraries/{library}/root-consolidations": server.confirmRoot,
-		"GET /api/v1/libraries/{library}/roots": server.libraryRoots, "PATCH /api/v1/roots/{root}": server.configureRoot, "POST /api/v1/roots/{root}/retirement-plans": server.retirementPlan, "POST /api/v1/roots/{root}/retire": server.retireRoot,
-		"GET /api/v1/libraries/{library}/folder-views": server.libraryViews, "POST /api/v1/libraries/{library}/folder-views": server.addView, "POST /api/v1/libraries/{library}/verify": server.verifyLibrary,
-		"GET /api/v1/libraries/{library}/explorer": server.explorer, "POST /api/v1/search": server.search,
-		"POST /api/v1/documents/{document}/reindex": server.reindexDocument, "GET /api/v1/documents/{document}": server.document, "GET /api/v1/documents/{document}/content": server.documentContent, "GET /api/v1/documents/{document}/download": server.documentContent,
-		"GET /api/v1/documents/{document}/pages/{page}/text": server.documentText, "GET /api/v1/documents/{document}/history": server.documentHistory, "POST /api/v1/documents/{document}/remove-index": server.removeDocumentIndex,
-		"GET /api/v1/libraries/{library}/processing":        server.processing,
-		"GET /api/v1/libraries/{library}/processing/stats":  server.processingStats,
-		"POST /api/v1/jobs/{job}/cancel":                    server.cancelJob,
-		"POST /api/v1/jobs/{job}/pause":                     server.pauseJob,
-		"POST /api/v1/roots/{root}/retry-errors":            server.retryScanErrors,
-		"GET /api/v1/libraries/{library}/duplicates":        server.duplicateGroups,
-		"GET /api/v1/libraries/{library}/duplicates/{hash}": server.duplicateDocuments, "GET /api/v1/libraries/{library}/jobs": server.libraryJobs, "POST /api/v1/jobs/{job}/retry": server.retryJob,
-		"GET /api/v1/notifications": server.notifications, "POST /api/v1/notifications/{notice}/acknowledge": server.acknowledgeNotice, "GET /api/v1/libraries/{library}/audit-events": server.auditList,
+	for route, handler := range map[string]authorizedHandler{
+		"GET /api/v1/libraries/{library}/file-skips":           server.processingTable,
+		"GET /api/v1/libraries/{library}/job-history":          server.processingTable,
+		"GET /api/v1/deletions":                                server.deletionList,
+		"GET /api/v1/deletions/{operation}":                    server.entityDeletion,
+		"GET /api/v1/deletions/{operation}/manifest":           server.deletionManifest,
+		"GET /api/v1/libraries/{library}/file-settings":        server.fileConfiguration,
+		"GET /api/v1/libraries/{library}":                      server.getLibrary,
+		"GET /api/v1/jobs/{job}":                               server.getJob,
+		"POST /api/v1/storage/path-inspections":                server.inspectPath,
+		"GET /api/v1/libraries/{library}/folders":              server.libraryFolders,
+		"GET /api/v1/search-events":                            server.searchEvents,
+		"GET /api/v1/libraries/{library}/member-candidates":    server.memberCandidates,
+		"GET /api/v1/libraries":                                server.listLibraries,
+		"GET /api/v1/libraries/{library}/members":              server.libraryMembers,
+		"GET /api/v1/libraries/{library}/roots":                server.libraryRoots,
+		"GET /api/v1/libraries/{library}/folder-views":         server.libraryViews,
+		"GET /api/v1/libraries/{library}/explorer":             server.explorer,
+		"POST /api/v1/search":                                  server.search,
+		"GET /api/v1/documents/{document}":                     server.document,
+		"GET /api/v1/documents/{document}/content":             server.documentContent,
+		"GET /api/v1/documents/{document}/download":            server.documentContent,
+		"GET /api/v1/documents/{document}/pages/{page}/text":   server.documentText,
+		"GET /api/v1/documents/{document}/history":             server.documentHistory,
+		"GET /api/v1/libraries/{library}/processing":           server.processing,
+		"GET /api/v1/libraries/{library}/processing/stats":     server.processingStats,
+		"GET /api/v1/libraries/{library}/duplicates":           server.duplicateGroups,
+		"GET /api/v1/libraries/{library}/duplicates/{hash}":    server.duplicateDocuments,
+		"GET /api/v1/libraries/{library}/jobs":                 server.libraryJobs,
+		"GET /api/v1/notifications":                            server.notifications,
+		"GET /api/v1/libraries/{library}/audit-events":         server.auditList,
 		"GET /api/v1/libraries/{library}/audit-options":        server.auditOptions,
-		"GET /api/v1/libraries/{library}/audit-events/{event}": server.libraryAuditDetail,
+		"GET /api/v1/libraries/{library}/audit-events/{event}": server.auditDetail,
+	} {
+		mux.HandleFunc(route, server.protected("", licensing.ReadDocuments, handler))
 	}
-	for route, handler := range routes {
-		mux.HandleFunc(route, server.protected("", true, handler))
+	for route, handler := range map[string]authorizedHandler{
+		"POST /api/v1/libraries/{library}/archive":             server.libraryLifecycle,
+		"POST /api/v1/libraries/{library}/restore":             server.libraryLifecycle,
+		"PUT /api/v1/libraries/{library}/managed-destination":  server.managedDestination,
+		"POST /api/v1/roots/{root}/resume":                     server.resumeRoot,
+		"POST /api/v1/libraries/{library}/deletion-plans":      server.planEntityDeletion,
+		"POST /api/v1/roots/{root}/deletion-plans":             server.planEntityDeletion,
+		"POST /api/v1/deletions/{operation}/confirm":           server.entityDeletion,
+		"POST /api/v1/deletions/{operation}/retry":             server.entityDeletion,
+		"PUT /api/v1/libraries/{library}/file-settings":        server.fileConfiguration,
+		"POST /api/v1/libraries":                               server.createLibrary,
+		"PATCH /api/v1/libraries/{library}":                    server.updateLibrary,
+		"PUT /api/v1/libraries/{library}/members/{user}":       server.setLibraryMember,
+		"POST /api/v1/libraries/{library}/root-plans":          server.planRoot,
+		"POST /api/v1/libraries/{library}/roots":               server.confirmRoot,
+		"POST /api/v1/libraries/{library}/root-consolidations": server.confirmRoot,
+		"PATCH /api/v1/roots/{root}":                           server.configureRoot,
+		"POST /api/v1/roots/{root}/retirement-plans":           server.retirementPlan,
+		"POST /api/v1/roots/{root}/retire":                     server.retireRoot,
+		"POST /api/v1/libraries/{library}/folder-views":        server.addView,
+		"POST /api/v1/libraries/{library}/verify":              server.verifyLibrary,
+		"POST /api/v1/documents/{document}/reindex":            server.reindexDocument,
+		"POST /api/v1/documents/{document}/remove-index":       server.removeDocumentIndex,
+		"POST /api/v1/jobs/{job}/cancel":                       server.cancelJob,
+		"POST /api/v1/jobs/{job}/pause":                        server.pauseJob,
+		"POST /api/v1/roots/{root}/retry-errors":               server.retryScanErrors,
+		"POST /api/v1/jobs/{job}/retry":                        server.retryJob,
+		"POST /api/v1/notifications/{notice}/acknowledge":      server.acknowledgeNotice,
+	} {
+		mux.HandleFunc(route, server.protected("", licensing.WriteDocuments, handler))
 	}
 }
 func (server *Server) libraryResult(writer http.ResponseWriter, request *http.Request, status int, result any, err error) {

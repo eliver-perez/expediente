@@ -3,7 +3,9 @@ package libraries
 import (
 	"context"
 	"encoding/json"
+	"gestor-documental/internal/audit"
 	"gestor-documental/internal/domain"
+	"gestor-documental/internal/licensing"
 )
 
 type SearchEvent struct {
@@ -26,15 +28,18 @@ type SearchEvent struct {
 func (service *Service) SearchEvents(ctx context.Context, principal domain.Principal, after string) ([]SearchEvent, string, error) {
 	result := []SearchEvent{}
 	next := ""
-	// Permission checks are part of SQL before pagination: every consulted library must be authorized.
-	rows, err := service.Database.Reader.QueryContext(ctx, `SELECT s.event_id,a.occurred_at,s.exact_query_text,s.search_type,s.consulted_library_ids_json,s.applied_filters_json,s.result_count,(((a.details_json)::jsonb #>> '{returned_count}')::bigint),
-        (SELECT json_agg(coalesce(l.name,'Biblioteca no disponible')) FROM json_array_elements_text(s.consulted_library_ids_json::json) AS scope(value) LEFT JOIN libraries l ON l.id=scope.value),
-        coalesce((SELECT name FROM categories WHERE id=((s.applied_filters_json)::jsonb #>> '{category_id}')),''),
-        coalesce((SELECT name FROM document_types WHERE id=((s.applied_filters_json)::jsonb #>> '{document_type_id}')),''),
-        coalesce((SELECT identifier FROM cases WHERE id=((s.applied_filters_json)::jsonb #>> '{case_id}')),''),
-        coalesce((SELECT canonical_path FROM storage_roots WHERE id=((s.applied_filters_json)::jsonb #>> '{root_id}')),''),
-        coalesce((SELECT name FROM logical_folder_views WHERE id=((s.applied_filters_json)::jsonb #>> '{view_id}')),'')
-        FROM search_audit_details s JOIN audit_events a ON a.id=s.event_id WHERE s.event_id>? AND jsonb_array_length((s.consulted_library_ids_json)::jsonb)>0 AND NOT EXISTS(SELECT 1 FROM json_array_elements_text(s.consulted_library_ids_json::json) AS scope(value) WHERE NOT EXISTS(SELECT 1 FROM library_role_assignments r JOIN role_permissions p USING(role_id) WHERE r.user_id=? AND r.library_id=scope.value AND p.permission_key='audit.search_details') OR NOT EXISTS(SELECT 1 FROM library_role_assignments r JOIN role_permissions p USING(role_id) WHERE r.user_id=? AND r.library_id=scope.value AND p.permission_key='audit.read_library')) ORDER BY s.event_id LIMIT 51`, after, principal.User.ID, principal.User.ID)
+	if err := service.Identity.License.Check(ctx, licensing.ReadDocuments); err != nil {
+		return nil, "", err
+	}
+	rows, err := service.Database.Reader.QueryContext(ctx, `SELECT s.event_id,a.occurred_at,s.exact_query_text,s.search_type,s.consulted_library_ids_json,(`+audit.SearchFiltersSQL()+`)::text,s.result_count,((a.details_json::jsonb #>> '{returned_count}')::bigint),
+        coalesce((SELECT json_agg(coalesce(l.name,'Biblioteca no disponible')) FROM json_array_elements_text(s.consulted_library_ids_json::json) AS scope(value) LEFT JOIN libraries l ON l.id=scope.value),'[]'::json),
+        coalesce((SELECT name FROM categories WHERE id=(s.applied_filters_json::jsonb #>> '{category_id}')),''),
+        coalesce((SELECT name FROM document_types WHERE id=(s.applied_filters_json::jsonb #>> '{document_type_id}')),''),
+        coalesce((SELECT identifier FROM cases WHERE id=(s.applied_filters_json::jsonb #>> '{case_id}')),''),
+        coalesce(`+audit.SearchRootPathSQL()+`,''),
+        coalesce((SELECT name FROM logical_folder_views WHERE id=(s.applied_filters_json::jsonb #>> '{view_id}')),'')
+        FROM search_audit_details s JOIN audit_events a ON a.id=s.event_id `+audit.RightsSQL+audit.SearchRootJoinSQL+
+		` WHERE s.event_id>? AND `+audit.SearchScopeSQL+` ORDER BY s.event_id LIMIT 51`, append(audit.RightsArgs(principal), after)...)
 	if err != nil {
 		return nil, "", err
 	}

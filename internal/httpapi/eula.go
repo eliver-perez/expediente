@@ -22,7 +22,7 @@ var eulaText string
 
 // This identifier differs from the phase-4 placeholder, so accepting that
 // placeholder never grants acceptance of the supplied 18-clause contract.
-const eulaVersion = "1.0-borrador-2026-10-22"
+const eulaVersion = "1.0-borrador-2026-12-11"
 
 func eulaHash() string {
 	// The accepted text was recorded from an LF build. Windows Git checkouts

@@ -202,7 +202,7 @@ func TestLifecycleConcurrentDeletionAndTransactionRollback(t *testing.T) {
 	}
 	_, err = s.Database.Writer.Exec("DROP TRIGGER fail_lifecycle_delete ON libraries")
 	requireNoError(t, err)
-	_, err = s.RetryDeletionCleanup(ctx, p, plan.ID)
+	_, err = s.RetryDeletionCleanup(ctx, p, plan.ID, domain.RequestMetadata{})
 	requireNoError(t, err)
 	var wg sync.WaitGroup
 	errors := make(chan error, 2)
@@ -448,7 +448,7 @@ func TestLifecycleCleanupRecoveryAndUnsafeFiles(t *testing.T) {
 				}
 			}
 			if scenario == "permission" {
-				state, err = resumed.RetryDeletionCleanup(ctx, p, plan.ID)
+				state, err = resumed.RetryDeletionCleanup(ctx, p, plan.ID, domain.RequestMetadata{})
 				requireNoError(t, err)
 				if state.State != "complete" {
 					t.Fatal("permission retry failed", state)

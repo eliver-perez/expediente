@@ -252,6 +252,10 @@ func managedObservation(ctx context.Context, transaction *sql.Tx, libraryID, doc
 	return err
 }
 func (service *Service) cleanExpiredUploads(ctx context.Context) error {
+	// Committed retention intents remain recoverable during license suspension.
+	if err := service.reconcilePrivateFiles(ctx, "upload"); err != nil {
+		return err
+	}
 	if err := service.Identity.License.CheckFeatures(ctx, "managed_libraries"); err != nil {
 		return err
 	}

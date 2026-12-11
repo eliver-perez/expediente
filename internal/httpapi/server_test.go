@@ -201,7 +201,7 @@ func TestEulaAcceptanceAndDeactivatedSessionCannotReadDocuments(t *testing.T) {
 	if err := fixture.service.Database.Reader.QueryRow("SELECT count(*) FROM eula_acceptances WHERE version=? AND text_sha256=?", eulaVersion, eulaHash()).Scan(&count); err != nil || count != 1 {
 		t.Fatal("acceptance not recorded", err)
 	}
-	for _, path := range []string{"/libraries", "/search", "/backups", "/documents/unknown/download"} {
+	for _, path := range []string{"/libraries", "/search", "/documents/unknown/download"} {
 		method := "GET"
 		if path == "/search" {
 			method = "POST"
@@ -209,6 +209,16 @@ func TestEulaAcceptanceAndDeactivatedSessionCannotReadDocuments(t *testing.T) {
 		response := fixture.request(method, path, `{}`, cookie, session.CSRFToken)
 		if response.Code != 403 || !strings.Contains(response.Body.String(), "LICENSE_RECOVERY_REQUIRED") {
 			t.Fatalf("%s: %d %s", path, response.Code, response.Body.String())
+		}
+	}
+	{
+		backup, err := backups.New(fixture.service.Database, fixture.service.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture.handler = fixture.server.WithBackups(backup).Handler()
+		if response := fixture.request("GET", "/backups", "", cookie, ""); response.Code != 200 {
+			t.Fatal("recovery export unavailable without a valid license", response.Code, response.Body.String())
 		}
 	}
 	active := newHTTPFixtureWithLicense(t, true)
@@ -223,7 +233,7 @@ func TestEulaAcceptanceAndDeactivatedSessionCannotReadDocuments(t *testing.T) {
 	if _, err = active.service.Database.Writer.Exec("UPDATE license_revision_floors SET deactivated=1 WHERE activation_id=?", state.ActivationID); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/libraries", "/search", "/backups", "/documents/unknown/download"} {
+	for _, path := range []string{"/libraries", "/search", "/documents/unknown/download"} {
 		method := "GET"
 		if path == "/search" {
 			method = "POST"
@@ -302,7 +312,7 @@ func TestRestoreAPIRequiresCSRFAndDestinationLicense(t *testing.T) {
 	response := fixture.request("POST", "/restores/example/confirm", `{"confirmation":"RESTAURAR"}`, cookie, login.CSRFToken)
 	expected := "EULA_ACCEPTANCE_REQUIRED"
 	if licensing.DevelopmentEnabled() {
-		expected = "LICENSE_RECOVERY_REQUIRED"
+		expected = "RESTORE_LICENSE_REQUIRED"
 	}
 	if response.Code != 403 || !strings.Contains(response.Body.String(), expected) {
 		t.Fatal(response.Code, response.Body.String())

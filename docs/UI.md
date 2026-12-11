@@ -125,5 +125,8 @@ mantenimiento/corte de versiones, módulos, contacto y diagnóstico. Acciones on
 con clave comercial en campo protegido (se vacía al enviar), reintento con el mismo
 ID y confirmación de desactivación. Flujo por archivos con solicitud descargable,
 importación limitada a 64 KiB e historial. Los datos de soporte se despliegan bajo
-un detalle; no se muestran rutas privadas. Aviso global de solo lectura/recuperación
-y reloj mediante la sesión. [Guía del simulador](H6.md).
+un detalle. La sesión muestra un aviso global de tolerancia, suspensión
+documental, recuperación, revocación o retroceso de reloj. Al suspenderse las
+funciones documentales, la navegación conserva las opciones administrativas
+esenciales disponibles según los permisos. El seguimiento automático de Licencia
+y Respaldos deja correr el plazo de inactividad. [Guía del simulador](H6.md).

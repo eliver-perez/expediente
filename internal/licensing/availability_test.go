@@ -48,13 +48,13 @@ func TestTransientFailuresKeepSignedStateAndGraceAfterRestart(t *testing.T) {
 			}
 			restarted.Now = func() time.Time { return expires.Add(15 * 24 * time.Hour) }
 			state, err = restarted.Status(ctx)
-			if err != nil || !state.ReadAllowed {
+			if err != nil {
 				t.Fatal(state, err)
 			}
-			if kind == "subscription" && (state.WriteAllowed || state.State != "expired") {
+			if kind == "subscription" && (state.ReadAllowed || state.WriteAllowed || state.State != "expired") {
 				t.Fatal("grace extended by outage")
 			}
-			if kind == "perpetual" && !state.WriteAllowed {
+			if kind == "perpetual" && (!state.ReadAllowed || !state.WriteAllowed) {
 				t.Fatal("perpetual license expired offline")
 			}
 			if err = restarted.Check(ctx, SecurityAdministration); err != nil {

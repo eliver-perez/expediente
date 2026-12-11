@@ -14,18 +14,19 @@ import (
 
 	"gestor-documental/internal/backups"
 	"gestor-documental/internal/domain"
+	"gestor-documental/internal/licensing"
 )
 
 func (s *Server) backupRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/backups", s.protected("", true, s.backupList))
-	mux.HandleFunc("POST /api/v1/backups", s.protected("backup.manage", true, s.backupCreate))
-	mux.HandleFunc("GET /api/v1/backups/{id}", s.protected("backup.manage", true, s.backupGet))
-	mux.HandleFunc("POST /api/v1/backups/{id}/cancel", s.protected("backup.manage", true, s.backupCancel))
-	mux.HandleFunc("GET /api/v1/backups/{id}/download", s.protected("backup.manage", true, s.backupDownload))
-	mux.HandleFunc("POST /api/v1/restores/inspect", s.protected("restore.manage", true, s.restoreInspect))
-	mux.HandleFunc("POST /api/v1/restores/{id}/confirm", s.protected("restore.manage", true, s.restoreConfirm))
-	mux.HandleFunc("POST /api/v1/restores/{id}/retry", s.protected("restore.manage", true, s.restoreRetry))
-	mux.HandleFunc("POST /api/v1/restores/{id}/discard", s.protected("restore.manage", true, s.restoreDiscard))
+	mux.HandleFunc("GET /api/v1/backups", s.protected("", licensing.BackupExport, s.backupList))
+	mux.HandleFunc("POST /api/v1/backups", s.protected("backup.manage", licensing.BackupExport, s.backupCreate))
+	mux.HandleFunc("GET /api/v1/backups/{id}", s.protected("backup.manage", licensing.BackupExport, s.backupGet))
+	mux.HandleFunc("POST /api/v1/backups/{id}/cancel", s.protected("backup.manage", licensing.BackupExport, s.backupCancel))
+	mux.HandleFunc("GET /api/v1/backups/{id}/download", s.protected("backup.manage", licensing.BackupExport, s.backupDownload))
+	mux.HandleFunc("POST /api/v1/restores/inspect", s.protected("restore.manage", licensing.RestoreDocuments, s.restoreInspect))
+	mux.HandleFunc("POST /api/v1/restores/{id}/confirm", s.protected("restore.manage", licensing.RestoreDocuments, s.restoreConfirm))
+	mux.HandleFunc("POST /api/v1/restores/{id}/retry", s.protected("restore.manage", licensing.RestoreDocuments, s.restoreRetry))
+	mux.HandleFunc("POST /api/v1/restores/{id}/discard", s.protected("restore.manage", licensing.BackupExport, s.restoreDiscard))
 }
 
 func (s *Server) backupList(w http.ResponseWriter, r *http.Request, p domain.Principal) {
@@ -37,6 +38,15 @@ func (s *Server) backupList(w http.ResponseWriter, r *http.Request, p domain.Pri
 		s.fail(w, r, domain.Failure("BACKUP_UNAVAILABLE", "Respaldos no disponibles.", 503))
 		return
 	}
+	canRestore := p.Can("restore.manage")
+	if canRestore {
+		err := s.identity.License.Check(r.Context(), licensing.RestoreDocuments)
+		if err != nil && !p.Can("backup.manage") {
+			s.fail(w, r, err)
+			return
+		}
+		canRestore = err == nil
+	}
 	items, err := s.backups.List()
 	if err != nil {
 		s.fail(w, r, err)
@@ -44,7 +54,7 @@ func (s *Server) backupList(w http.ResponseWriter, r *http.Request, p domain.Pri
 	}
 	visible := items[:0]
 	for _, op := range items {
-		if op.Kind == "restore" && (!p.Can("restore.manage") || op.Actor != p.User.ID) {
+		if op.Kind == "restore" && (!canRestore || op.Actor != p.User.ID) {
 			continue
 		}
 		visible = append(visible, op)
@@ -53,7 +63,7 @@ func (s *Server) backupList(w http.ResponseWriter, r *http.Request, p domain.Pri
 }
 func (s *Server) backupGet(w http.ResponseWriter, r *http.Request, p domain.Principal) {
 	op, err := s.backups.Get(r.PathValue("id"))
-	if err != nil || op.Kind == "restore" && (!p.Can("restore.manage") || op.Actor != p.User.ID) {
+	if err != nil || op.Kind == "restore" && (!p.Can("restore.manage") || op.Actor != p.User.ID || s.identity.License.Check(r.Context(), licensing.RestoreDocuments) != nil) {
 		s.fail(w, r, domain.Failure("BACKUP_NOT_FOUND", "No se encontró la operación.", 404))
 		return
 	}

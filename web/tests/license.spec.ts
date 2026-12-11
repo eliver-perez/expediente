@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('licencias: simulador HTTPS, archivos sin conexión y recuperación de solo lectura', async ({ page }) => {
+test('licencias: simulador HTTPS, archivos sin conexión y recuperación tras la tolerancia', async ({ page }) => {
   await page.goto('/login'); await page.getByLabel('Usuario', { exact: true }).fill('admin-e2e');
   await page.getByLabel('Contraseña', { exact: true }).fill('Browser-fixture-password-2026');
   await page.getByRole('button', { name: 'Entrar', exact: true }).click();
@@ -67,13 +67,16 @@ test('licencias: simulador HTTPS, archivos sin conexión y recuperación de solo
   await expect(page.getByRole('list', { name: 'Estado de los módulos' }).getByText('Suspendido', { exact: true })).toHaveCount(5);
   await expect(page.getByText('Los datos siguientes corresponden a la última licencia registrada.', { exact: false })).toBeVisible();
   await page.screenshot({ path: 'test-results/r5-license-deactivated.png', fullPage: true });
-  await activate('X7M-9R3X-6TVP-8CHD'); await expect(page.getByTestId('license-state')).toHaveText('Vencida · solo lectura');
+  await activate('X7M-9R3X-6TVP-8CHD'); await expect(page.getByTestId('license-state')).toHaveText('Vencida · funciones documentales suspendidas');
   await expect(page.getByRole('list', { name: 'Estado de los módulos' }).getByText('Suspendido', { exact: true })).toHaveCount(5);
   const session = await (await page.request.get('/api/v1/auth/session')).json();
   const blocked = await page.request.post('/api/v1/libraries', { headers: { Origin: 'http://127.0.0.1:8099', 'X-CSRF-Token': session.csrf_token, 'Idempotency-Key': 'license-browser-read-only' }, data: { name: 'No debe crearse', mode: 'linked', manager_user_id: session.user.id } });
-  expect(blocked.status()).toBe(403); expect((await blocked.json()).error.code).toBe('LICENSE_READ_ONLY');
+  expect(blocked.status()).toBe(403); expect((await blocked.json()).error.code).toBe('LICENSE_EXPIRED');
+  await expect(page.getByRole('link', { name: 'Bibliotecas', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Mi cuenta', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Respaldos', exact: true })).toBeVisible();
   await expect(online).toBeVisible();
-  await page.screenshot({ path: 'test-results/h6-license-read-only.png', fullPage: true });
+  await page.screenshot({ path: 'test-results/aid08-license-expired.png', fullPage: true });
   await deactivate(); await activate('K7M-9R3X-6TVP-8CHD'); await expect(page.getByTestId('license-state')).toHaveText('Perpetua activa');
   await expect(page.getByRole('list', { name: 'Estado de los módulos' }).getByText('Habilitado', { exact: true })).toHaveCount(5);
   await page.setViewportSize({ width: 390, height: 844 });

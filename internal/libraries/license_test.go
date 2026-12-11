@@ -30,7 +30,7 @@ func applyLicense(t *testing.T, service *Service, claims licensing.Claims) {
 	_, err := service.Identity.License.Import(context.Background(), []byte(licensefixture.Sign(claims)), nil, domain.RequestMetadata{})
 	requireNoError(t, err)
 }
-func TestH6ReadOnlyPreservesDownloadsAndManagedIntegrity(t *testing.T) {
+func TestAID08ExpiredSubscriptionSuspendsDocumentsAndRenewalPreservesIndex(t *testing.T) {
 	ctx := context.Background()
 	f := workflowSetup(t, false)
 	s := f.service
@@ -38,6 +38,7 @@ func TestH6ReadOnlyPreservesDownloadsAndManagedIntegrity(t *testing.T) {
 	requireNoError(t, err)
 	drain(t, s)
 	original := workflowDocumentFor(t, f)
+	physical := stamp(t, original.OriginalPath)
 	claims := attachLicense(t, s)
 	claims.Revision++
 	claims.Type = "subscription"
@@ -45,45 +46,42 @@ func TestH6ReadOnlyPreservesDownloadsAndManagedIntegrity(t *testing.T) {
 	expired := time.Now().Add(-16 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	claims.ExpiresAt = &expired
 	applyLicense(t, s, claims)
-	document, err := s.Document(ctx, f.author, f.document.ID)
-	requireNoError(t, err)
-	if document.Pages != original.Pages || document.Hash != original.Hash {
-		t.Fatal("read-only lost document data")
+	if _, err = s.Document(ctx, f.author, original.ID); failureCode(err) != "LICENSE_EXPIRED" {
+		t.Fatal("expired license allowed document detail", err)
 	}
-	file, _, err := s.OpenDocument(ctx, f.author, document.ID, true, domain.RequestMetadata{})
-	requireNoError(t, err)
-	file.Close()
-	if _, err = s.CreateBatch(ctx, f.author, f.library, domain.NewID(), domain.RequestMetadata{}); failureCode(err) != "LICENSE_READ_ONLY" {
+	if _, _, err = s.OpenDocument(ctx, f.author, original.ID, true, domain.RequestMetadata{}); failureCode(err) != "LICENSE_EXPIRED" {
+		t.Fatal("expired license allowed download", err)
+	}
+	if _, err = s.CreateBatch(ctx, f.author, f.library, domain.NewID(), domain.RequestMetadata{}); failureCode(err) != "LICENSE_EXPIRED" {
 		t.Fatal("expired license allowed upload", err)
 	}
-	if err = s.Classify(ctx, f.author, document.ID, "classification", Classification{CaseID: document.CaseID, CategoryID: document.CategoryID, TypeID: document.TypeID}, document.Revision, domain.RequestMetadata{}); failureCode(err) != "LICENSE_READ_ONLY" {
+	if err = s.Classify(ctx, f.author, original.ID, "classification", Classification{CaseID: original.CaseID, CategoryID: original.CategoryID, TypeID: original.TypeID}, original.Revision, domain.RequestMetadata{}); failureCode(err) != "LICENSE_EXPIRED" {
 		t.Fatal("expired license allowed classification", err)
 	}
-	bytes, err := os.ReadFile(document.OriginalPath)
-	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(document.OriginalPath, append(bytes, []byte("\n% changed after expiry\n")...), 0600))
-	past := time.Now().Add(-5 * time.Second)
-	requireNoError(t, os.Chtimes(document.OriginalPath, past, past))
-	requireNoError(t, s.VerifyManagedRoot(ctx, f.root))
-	document = workflowDocumentFor(t, f)
-	if document.Approval != "needs_review" {
-		t.Fatal("read-only disabled integrity observation", document.Approval)
+	if err = s.VerifyManagedRoot(ctx, f.root); failureCode(err) != "LICENSE_EXPIRED" {
+		t.Fatal("expired license allowed managed verification", err)
+	}
+	if err = s.jobLicense(ctx, s.Database.Reader, Job{LibraryID: f.library, Kind: "extract"}); failureCode(err) != "LICENSE_EXPIRED" {
+		t.Fatal("expired license allowed pending extraction", err)
+	}
+	if _, _, err = s.claimPreview(ctx); failureCode(err) != "LICENSE_EXPIRED" {
+		t.Fatal("expired license allowed pending preview generation", err)
 	}
 	claims.Revision++
-	claims.Type = "perpetual"
-	claims.ExpiresAt = nil
-	claims.GraceDays = 0
-	claims.Features["managed_libraries"] = false
-	claims.Features["expedientes"] = false
-	claims.Features["review_workflow"] = false
+	renewed := time.Now().AddDate(0, 1, 0).UTC().Format(time.RFC3339)
+	claims.ExpiresAt = &renewed
 	applyLicense(t, s, claims)
-	if _, err = s.CreateBatch(ctx, f.author, f.library, domain.NewID(), domain.RequestMetadata{}); failureCode(err) != "LICENSE_FEATURE" {
-		t.Fatal("hybrid wrote with missing managed module", err)
+	document := workflowDocumentFor(t, f)
+	if document.Pages != original.Pages || document.Hash != original.Hash || document.Revision != original.Revision {
+		t.Fatal("renewal changed document state")
+	}
+	after := stamp(t, document.OriginalPath)
+	if physical != after {
+		t.Fatal("suspension or renewal changed the physical original")
 	}
 	requireNoError(t, s.VerifyManagedRoot(ctx, f.root))
-	_, err = s.Document(ctx, f.author, document.ID)
-	requireNoError(t, err)
 }
+
 func TestH6WorkerPausesWithoutBurningAttemptsAndResumesAfterModuleRenewal(t *testing.T) {
 	ctx := context.Background()
 	s, principal, _ := fixture(t)
