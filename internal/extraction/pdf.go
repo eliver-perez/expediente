@@ -3,11 +3,9 @@
 package extraction
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +16,7 @@ import (
 	"unicode"
 
 	"gestor-documental/internal/domain"
+	"gestor-documental/internal/processoutput"
 )
 
 type Options struct {
@@ -71,17 +70,7 @@ type Page struct {
 	Label   string         `json:"context_label"`
 	Context map[string]any `json:"context"`
 }
-type limitedOutput struct {
-	bytes.Buffer
-	maximum int
-}
 
-func (output *limitedOutput) Write(contents []byte) (int, error) {
-	if len(contents) > output.maximum-output.Len() {
-		return 0, fmt.Errorf("process output limit")
-	}
-	return output.Buffer.Write(contents)
-}
 func (options Options) run(ctx context.Context, timeout int, maximum int, program, directory string, arguments ...string) ([]byte, error) {
 	processContext, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
@@ -103,11 +92,11 @@ func (options Options) run(ctx context.Context, timeout int, maximum int, progra
 	}
 	command.WaitDelay = 2 * time.Second
 	configureProcess(command)
-	stdout := &limitedOutput{maximum: maximum}
-	stderr := &limitedOutput{maximum: 16384}
+	stdout := &processoutput.Capture{Limit: maximum}
+	stderr := &processoutput.Capture{Limit: 16384}
 	command.Stdout = stdout
 	command.Stderr = stderr
-	if err := command.Run(); err != nil {
+	if err := command.Run(); err != nil || stdout.Exceeded || stderr.Exceeded {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -277,5 +266,3 @@ func (options Options) Diagnostics() map[string]bool {
 	}
 	return result
 }
-
-var _ io.Writer = (*limitedOutput)(nil)

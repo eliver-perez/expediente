@@ -1,9 +1,9 @@
 package network
 
 import (
-	"bytes"
 	"context"
 	"fmt"
+	"gestor-documental/internal/processoutput"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,15 +24,6 @@ func unknownFirewall() Firewall {
 // Diagnostics are read-only. Windows rules are provisioned/removed by the
 // elevated installer; the virtual service account never changes global policy.
 // Command output stays bounded and is never returned raw to the browser.
-type limitedOutput struct{ bytes.Buffer }
-
-func (b *limitedOutput) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > 32768 {
-		return 0, fmt.Errorf("diagnostic output too large")
-	}
-	return b.Buffer.Write(p)
-}
-
 func commandPath(name string) string {
 	if path, err := exec.LookPath(name); err == nil {
 		return path
@@ -56,8 +47,11 @@ func probeWithin(ctx context.Context, limit time.Duration, path string, args ...
 	command := exec.CommandContext(ctx, path, args...)
 	command.Env = append(os.Environ(), "LC_ALL=C")
 	command.WaitDelay = time.Second
-	var output limitedOutput
+	output := processoutput.Capture{Limit: 32768}
 	command.Stdout = &output
 	err := command.Run()
-	return output.String(), err
+	if err == nil && output.Exceeded {
+		err = fmt.Errorf("diagnostic output too large")
+	}
+	return string(output.Bytes()), err
 }
