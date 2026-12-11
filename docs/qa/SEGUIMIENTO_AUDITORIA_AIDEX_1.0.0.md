@@ -4,7 +4,7 @@
 |---|---|---|
 | 1 de 5 | AID-01, AID-18, AID-19 | Correcciones verificadas en macOS. Pendiente la ejecución nativa en Windows y Ubuntu. |
 | 2 de 5 | AID-02, AID-03, AID-04, AID-12, AID-16, AID-17, AID-23, AID-24, AID-25 | Correcciones verificadas en macOS. Pendiente la ejecución nativa en Windows y Ubuntu. |
-| 3 de 5 | Por incorporar | Pendiente |
+| 3 de 5 | AID-05, AID-08, AID-13, AID-15, AID-20 | Correcciones verificadas en macOS. Pendiente la ejecución nativa en Windows y Ubuntu. |
 | 4 de 5 | Por incorporar | Pendiente |
 | 5 de 5 | Por incorporar | Pendiente |
 
@@ -152,3 +152,84 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 **Pruebas y resultado.** `TestAID25PortableDeletionEvidenceCannotRun` restauró órdenes pendientes, en ejecución, fallidas, sin confirmar y concluidas. Arrancó el trabajador y comprobó la conservación de los documentos y su evidencia.
 
 **Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir el arranque nativo con órdenes históricas y validar la confirmación de un plan nuevo.
+
+## Etapa 3 de 5
+
+Validación del 11 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL desechable 18.6, Chrome y datos sintéticos. Pasaron 32 casos dirigidos en modo de desarrollo, tres en modo de producción, dos en Chrome y la compilación de la interfaz con comprobación de tipos. Las licencias de prueba se firmaron localmente o se emitieron en el simulador HTTPS local. Las correcciones se registraron en `3233adc` y la versión de AIDEX sigue siendo 1.0.0. La compilación cruzada cubrió Windows amd64 y Linux amd64 y arm64. El SHA‑256 del informe original de Astra sigue siendo `296c069dae07eff68c762fc7bd079790ecece8db996316b8fa75122161a51c4a`.
+
+### AID-05 · Auditoría global y ámbitos
+
+**Corrección.** `audit.read_global` abre el historial de todas las bibliotecas, incluidas las búsquedas sobre varias bibliotecas. El auditor de biblioteca debe tener `audit.read_library` y, para ver las consultas exactas, `audit.search_details` en cada biblioteca consultada. Los listados, detalles, opciones de filtro y consultas de búsqueda comparten esa autorización. Los campos de ruta y los filtros sobre rutas respetan `storage.view_paths`. La consulta y descarga de documentos conservan sus propios permisos.
+
+**Archivos modificados.** `internal/audit/search_scope.go`, `internal/httpapi/{audit_view,lists,audit_stage3_test}.go`, `internal/libraries/search_audit.go`, `docs/PERMISSIONS.md` y `SECURITY.md`.
+
+**Pruebas y resultados.** Pasaron `TestAID05AuditScopeAndPhysicalPathsAreIndependent`, `TestIndependentGlobalAuditorsAndExistingAssignments` y `TestExactSearchAuditExistingDetailsAndZeroMatches`. Se comprobaron un auditor global sin membresías, un auditor de biblioteca con uno y con dos ámbitos, búsquedas mixtas, filtros, detalles, rutas ocultas y reveladas según permiso, y descarga documental denegada al auditor sin acceso.
+
+**Estado.** Corregido y verificado en macOS.
+
+**Validación pendiente.** En Windows y Ubuntu queda pendiente repetir la visualización de rutas del sistema y la autorización de listados, detalles y filtros con PostgreSQL nativo.
+
+### AID-08 · Suspensión documental al terminar la tolerancia
+
+**Corrección.** El backend clasifica las rutas HTTP por finalidad y aplica la política de licencia antes de atenderlas. El límite de tolerancia es exclusivo. A partir del instante final quedan suspendidas las consultas y modificaciones documentales. La administración esencial y la exportación autorizada permanecen disponibles. La restauración verifica la licencia antes de preparar archivos, al entrar en la transacción y antes de confirmar. Los trabajos pendientes obedecen la vigencia y mantienen sus datos para reanudar tras una renovación. Las conciliaciones de operaciones ya confirmadas se realizan con la evidencia de identidad registrada. El contrato integrado de licencia se actualizó a `1.0-borrador-2026-12-11` y exige aceptar el texto actualizado.
+
+**Archivos modificados.** `internal/licensing/{client,policy,availability_test,contract_test}.go`, `internal/httpapi/{server,library_handlers,organization_handlers,workflow_handlers,observability,license_handlers,backups,eula,server_test,audit_stage3_test}.go`, `internal/httpapi/eula-draft.txt`, `internal/backups/{restore,import,audit_stage2_test,audit_stage3_test}.go`, `internal/libraries/{license,managed_integrity,materialization,preview_worker,license_test,reindex_test}.go`, `web/src/{App,Backups,License}.tsx`, `web/src/{api,libraryTypes}.ts` y `web/tests/license.spec.ts`. Se actualizaron `AIDEX_CLUF_v1.0_BORRADOR.md`, `LICENSE_CONTRACT.md`, `LICENSE_CONTRACT-SERVER.md`, `README.md`, `SECURITY.md` y `docs/{H6,PRODUCCION,UI}.md`.
+
+**Pruebas y resultados.** Pasaron los límites exactos de vigencia y tolerancia, la regresión de reloj, la renovación firmada, la perpetua desconectada y la revocación firmada del simulador. `TestAID08HTTPSubscriptionExpiryRecoveryAndBackup` comprobó la suspensión documental, la revocación de sesiones y la generación y descarga de un respaldo con licencia vencida. `TestAID08ScheduledRestoreWaitsForLicenseAndRechecksBeforeCommit` verificó espera antes de aplicar, rollback al vencer durante la transacción, reanudación tras renovar e identidad y SHA‑256 del original. `TestAID08ExpiredSubscriptionSuspendsDocumentsAndRenewalPreservesIndex` comprobó bloqueo de descargas, cargas, clasificación, verificación, extracción y vistas previas, y conservación del original y del estado indexado al renovar. Pasaron las pruebas del contrato en compilación de producción, de pausa y reanudación de trabajos, y el recorrido de Chrome de activación, recuperación, suspensión y reactivación.
+
+**Estado.** Corregido y verificado en macOS.
+
+**Validación pendiente.** En Windows y Ubuntu queda pendiente comprobar con las cuentas del servicio la renovación fuera de línea, la pausa y reanudación de trabajadores y la restauración que queda pendiente al terminar la tolerancia.
+
+#### Matriz de licencia
+
+Todas las operaciones requieren los permisos correspondientes. La aceptación del CLUF se aplica según la ruta. Las columnas administrativas no habilitan acceso ordinario a documentos.
+
+| Estado | Consulta, búsqueda, vista y descarga documental | Cargas, cambios, administración de bibliotecas e indexación | Verificación de integridad | Restauración | Generar y descargar respaldos | Sesión, licencia y seguridad de cuentas |
+|---|---|---|---|---|---|---|
+| Perpetua activa, incluso sin Internet | Sí | Sí | Sí | Sí | Sí | Sí |
+| Suscripción activa, `ahora < expires_at` | Sí | Sí | Sí | Sí | Sí | Sí |
+| Suscripción en tolerancia, `expires_at ≤ ahora < expires_at + 15 días` | Sí | Sí | Sí | Sí | Sí | Sí |
+| Suscripción con tolerancia agotada, `ahora ≥ expires_at + 15 días` | Bloqueada | Bloqueadas | Bloqueada | Bloqueada | Sí | Sí |
+| Revocación comprobada dentro de la vigencia temporal o tolerancia | Sí, acceso residual | Bloqueadas | Sí | Bloqueada | Sí | Sí |
+| Sin activar, inválida o desactivada | Bloqueada | Bloqueadas | Bloqueada | Bloqueada | Sí | Sí |
+
+La fila de suspensión también aplica a una suscripción revocada que agotó su tolerancia. Las funciones de seguridad incluyen inicio y cierre de sesión, cambio de contraseña, gestión de cuentas y revocación de accesos. La reconciliación técnica de operaciones ya confirmadas puede completar su registro y retirar temporales identificados en cualquier estado. El modo de desarrollo habilita la licencia de prueba de la compilación de desarrollo.
+
+### AID-13 · Autorización de eliminaciones diferidas
+
+**Corrección.** El trabajador comprueba que la cuenta que confirmó el plan siga habilitada, conserve los permisos efectivos y disponga de una licencia que autorice la operación. Se revalida dentro de la transacción de PostgreSQL y se bloquean las filas que respaldan la autorización. El estado y la causa quedan en auditoría. El reintento de un plan no ejecutado exige que la cuenta original vuelva a tener autorización vigente. Otro operador autorizado debe confirmar un plan nuevo. La conciliación posterior al commit sigue su diario de limpieza. Los planes históricos importados siguen sujetos a `RESTORE_REPLAN_REQUIRED`.
+
+**Archivos modificados.** `internal/libraries/{deletion,lifecycle_test,audit_stage3_test}.go`, `internal/httpapi/lifecycle.go`, `internal/licensing/policy.go` y `web/src/Lifecycle.tsx`.
+
+**Pruebas y resultados.** `TestAID13DeferredDeletionRevalidatesAuthorityAndProtectsOriginal` rechazó cuenta deshabilitada, falta de permiso global, revocación de un permiso de raíz después de que el trabajador tomó la orden y suscripción vencida. Comprobó la causa en el historial, el reintento tras renovar y la ejecución autorizada tras cerrar la sesión del navegador. Las comparaciones de identidad y SHA‑256 confirmaron la conservación del original. Pasaron las regresiones `TestAID25PortableDeletionEvidenceCannotRun`, `TestLifecycleConcurrentDeletionAndTransactionRollback` y `TestLifecycleCleanupRecoveryAndUnsafeFiles`.
+
+**Estado.** Corregido y verificado en macOS.
+
+**Validación pendiente.** En Windows y Ubuntu queda pendiente repetir el reintento y la limpieza con la cuenta del servicio. En ambos se debe comprobar la conservación de los originales por identidad y SHA‑256.
+
+### AID-15 · Consultas pasivas y vencimiento de sesión
+
+**Corrección.** La autenticación HTTP consulta la sesión sin alterar la última actividad. La interfaz notifica interacciones de puntero y teclado verificadas por el navegador a un endpoint con CSRF. Las consultas periódicas, el foco de ventana y el seguimiento de trabajos quedan pasivos. Se conservan la sesión única, el vencimiento absoluto y la revocación. La ruta directa de Respaldos carga la pantalla tanto al abrirla en otra pestaña como al recargar.
+
+**Archivos modificados.** `internal/identity/service.go`, `internal/httpapi/{server,audit_stage3_test}.go`, `internal/e2eserver/main.go`, `web/src/App.tsx`, `web/tests/session-idle.spec.ts` y `docs/UI.md`.
+
+**Pruebas y resultados.** `TestAID15PassiveHTTPPollingAndTrustedActivity` comprobó consultas de sesión, Licencia, Respaldos, notificaciones e indicadores, actividad explícita con CSRF y límites exactos de inactividad y vencimiento absoluto. Pasaron las regresiones de reemplazo de sesión y cambio de contraseña. En Chrome dos pestañas simultáneas de Licencia y Respaldos siguieron consultando y volvieron al inicio de sesión al terminar un minuto de inactividad. El registro de red confirmó cero peticiones de actividad generadas por las consultas automáticas.
+
+**Estado.** Corregido y verificado en macOS.
+
+**Validación pendiente.** En Windows y Ubuntu queda pendiente repetir la prueba de navegador con ambas pantallas abiertas y comprobar la actividad al interactuar por teclado y puntero.
+
+### AID-20 · Visibilidad de bibliotecas archivadas
+
+**Corrección.** Las notificaciones pendientes, su confirmación y las consultas de duplicados comparten los requisitos de biblioteca activa, membresía, permiso y visibilidad documental. Los conteos y la lista de duplicados usan la misma selección. El Dashboard omite las vistas previas en cola de bibliotecas archivadas y el archivado o la restauración invalida la caché de agregados y de bibliotecas del Dashboard. Las membresías y el historial se preservan.
+
+**Archivos modificados.** `internal/libraries/{document_visibility,documents,duplicates,dashboard,service,lifecycle,audit_stage3_test}.go`.
+
+**Pruebas y resultados.** `TestAID20ArchivedLibrariesLeaveOperationalViewsUntilRestored` comprobó notificaciones, confirmación, listados y conteos de duplicados, detalle, cachés del Dashboard y vistas previas en cola antes y después de archivar y restaurar. Se verificaron las membresías, la evidencia de auditoría y la identidad y SHA‑256 de los dos archivos sintéticos originales.
+
+**Estado.** Corregido y verificado en macOS.
+
+**Validación pendiente.** En Windows y Ubuntu queda pendiente repetir el ciclo de archivado y restauración sobre una raíz vinculada con PostgreSQL nativo.
+
+Las regresiones dirigidas de AID-01, AID-18 y AID-19 incluyeron sustitución de parciales, reintento y reconciliación después de rollback. La prueba de transferencia básica y completa comprobó la conservación de originales y el aislamiento de la licencia de origen. También pasaron las regresiones de auditoría de generación y descarga de respaldos (AID-16) y de transferencia lenta e inspección asíncrona (AID-23).
