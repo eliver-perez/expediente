@@ -65,12 +65,27 @@ def publication_metadata():
         "tools": {"go": go, "node": command_text("node", "--version"),
                   "npm": command_text(npm, "--version"), "python": platform.python_version()},
         "source_dependencies": {
-            "go_modules": command_text("go", "list", "-mod=readonly", "-m", "all").splitlines()[1:],
+            "go_mod_sha256": sha256(ROOT / "go.mod"),
             "go_sum_sha256": sha256(ROOT / "go.sum"),
             "npm_lock_sha256": sha256(lock),
             "npm_packages": {name: package["version"] for name, package in frontend["packages"].items() if name},
         },
     }
+
+
+def linked_go_modules(commit, system, architecture, *binaries):
+    expected_go = "go" + (ROOT / ".go-version").read_text(encoding="ascii").strip()
+    expected_settings = {"vcs.revision": commit, "vcs.modified": "false",
+                         "GOOS": system, "GOARCH": architecture}
+    modules = {}
+    for binary_path in binaries:
+        info = json.loads(command_text("go", "version", "-m", "-json", binary_path))
+        settings = {item["Key"]: item["Value"] for item in info["Settings"]}
+        if (info["GoVersion"] != expected_go or
+                any(settings.get(key) != value for key, value in expected_settings.items())):
+            raise RuntimeError(f"Unexpected Go build provenance: {binary_path.name}")
+        modules[binary_path.name] = info.get("Deps", [])
+    return modules
 
 
 def source_postgres_inventory():
@@ -168,7 +183,7 @@ def macos_control_center(destination, icon, work):
     run(["codesign", "--verify", "--strict", destination])
 
 
-def macos(output, work, postgres_source, release=False):
+def macos(output, work, postgres_source, release_commit=None):
     payload = work / "root"
     base = payload / "Library/Application Support/AIDEX"
     binary(base / "bin/aidex-server", "darwin", "arm64")
@@ -261,12 +276,17 @@ def macos(output, work, postgres_source, release=False):
 ''')
     artifact = output / f"AIDEX-{VERSION}-macOS-arm64.pkg"
     run(["productbuild", "--distribution", distribution, "--resources", resources, "--package-path", work, artifact])
-    if release:
+    if release_commit:
         tools = {"macos": command_text("sw_vers", "-buildVersion"),
                  "sdk": command_text("xcrun", "--show-sdk-version"),
                  "clang": command_text("/usr/bin/clang", "--version").splitlines()[0],
                  "swift": command_text("/usr/bin/swift", "--version").splitlines()[0]}
-        return artifact_record(artifact, "macos", "arm64", tools, source_postgres_inventory())
+        dependencies = source_postgres_inventory()
+        dependencies["go_modules"] = linked_go_modules(
+            release_commit, "darwin", "arm64", base / "bin/aidex-server",
+            base / "bin/aidex-folder-helper", base / "bin/aidex-folder-picker",
+        )
+        return artifact_record(artifact, "macos", "arm64", tools, dependencies)
 
 
 def tar_bytes(directory):
@@ -292,7 +312,7 @@ def ar_member(stream, name, data):
         stream.write(b"\n")
 
 
-def ubuntu(output, work, architecture, postgres_source, release=False):
+def ubuntu(output, work, architecture, postgres_source, release_commit=None):
     payload, control = work / "root", work / "control"
     docs = payload / "usr/share/doc/aidex"
     tools = build_ubuntu_postgresql(postgres_source, payload / "usr/lib/aidex/tools/postgresql", docs, work, architecture)
@@ -332,8 +352,13 @@ Description: AIDEX - Aplicación de Indexación Digital de Expedientes
         ar_member(stream, "debian-binary", b"2.0\n")
         ar_member(stream, "control.tar.gz", tar_bytes(control))
         ar_member(stream, "data.tar.gz", tar_bytes(payload))
-    if release:
-        return artifact_record(artifact, "ubuntu", architecture, tools, source_postgres_inventory())
+    if release_commit:
+        dependencies = source_postgres_inventory()
+        dependencies["go_modules"] = linked_go_modules(
+            release_commit, "linux", architecture, payload / "usr/lib/aidex/aidex-server",
+            payload / "usr/lib/aidex/aidex-folder-picker",
+        )
+        return artifact_record(artifact, "ubuntu", architecture, tools, dependencies)
 
 
 def windows_tools(prefix, destination, docs):
@@ -557,7 +582,7 @@ def check_windows_icon(executable, gui=False):
     print(f"Windows icon resources: {executable.name}: {sorted(sizes)} OK")
 
 
-def windows(output, work, prefix, makensis, postgres_archive, powershell=None, prior_runtime=None, release=False):
+def windows(output, work, prefix, makensis, postgres_archive, powershell=None, prior_runtime=None, release_commit=None):
     if (not prefix and not prior_runtime) or not makensis or not postgres_archive:
         raise RuntimeError("Windows requires OCR runtime, --windows-postgres-archive, and --makensis")
     powershell = powershell or shutil.which("powershell.exe") or shutil.which("pwsh")
@@ -616,12 +641,14 @@ def windows(output, work, prefix, makensis, postgres_archive, powershell=None, p
     copy(payload / "docs/windows-ocr.lock.json", output / "windows-ocr.lock.json")
     copy(ROOT / "packaging/windows/ocr-explicit.txt", output / "windows-ocr-explicit.txt")
     copy(ROOT / "docs/PRUEBAS-WINDOWS-1.0.0.md", output / "PRUEBAS-WINDOWS-1.0.0.md")
-    if release:
+    if release_commit:
         version_option = "/VERSION" if os.name == "nt" else "-VERSION"
         tools = {"nsis": command_text(makensis, version_option),
                  "powershell": command_text(powershell, "-NoProfile", "-NonInteractive",
                                             "-Command", "$PSVersionTable.PSVersion.ToString()")}
         dependencies = {
+            "go_modules": linked_go_modules(release_commit, "windows", "amd64",
+                                            payload / "aidex-server.exe", payload / "AIDEX.exe"),
             "postgresql": json.loads((payload / "docs/postgresql-runtime.json").read_text(encoding="utf-8")),
             "pdf_ocr": json.loads((payload / "docs/windows-ocr.lock.json").read_text(encoding="utf-8")),
         }
@@ -651,10 +678,12 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     artifacts = []
+    release_commit = None
     if args.release_metadata:
         if any(output.iterdir()) or args.windows_runtime_payload:
             parser.error("Publication requires an empty output directory and a fresh locked Windows runtime")
         publication = publication_metadata()
+        release_commit = publication["commit"]
     targets = ["macos", "ubuntu", "windows"] if args.target == "all" else [args.target]
     for target in targets:
         # NSIS reads the staged files directly; keep its Windows stage on the
@@ -663,15 +692,15 @@ def main():
             work = Path(directory).resolve()
             if target == "windows":
                 artifacts.append(windows(output, work, args.windows_tools, args.makensis, args.windows_postgres_archive,
-                                         args.powershell, args.windows_runtime_payload, args.release_metadata))
+                                         args.powershell, args.windows_runtime_payload, release_commit))
             elif target == "ubuntu":
                 archive = postgresql_source.source_archive(args.ubuntu_postgres_source, work)
                 architectures = ["amd64", "arm64"] if args.ubuntu_arch == "all" else [args.ubuntu_arch]
                 for architecture in architectures:
                     (work / architecture).mkdir()
-                    artifacts.append(ubuntu(output, work / architecture, architecture, archive, args.release_metadata))
+                    artifacts.append(ubuntu(output, work / architecture, architecture, archive, release_commit))
             else:
-                artifacts.append(macos(output, work, args.macos_postgres_source, args.release_metadata))
+                artifacts.append(macos(output, work, args.macos_postgres_source, release_commit))
     if args.release_metadata:
         if clean_revision() != publication["commit"]:
             raise RuntimeError("The Git checkout changed during packaging")
