@@ -27,6 +27,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          check-latest: false
+      - shell: bash
+        run: test "$(go env GOVERSION)" = "go$(tr -d '\r' < .go-version)"
       - uses: actions/setup-node@v7
         with:
           node-version: '22.15.0'
@@ -66,7 +69,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
           micromamba create --no-rc --root-prefix "$env:RUNNER_TEMP\aidex-mamba" --prefix "$env:RUNNER_TEMP\aidex-ocr" --platform win-64 --file packaging/windows/ocr-explicit.txt --yes
           if ($LASTEXITCODE -ne 0) { throw 'OCR restoration failed' }
-          python scripts/build_installers.py --target windows --windows-tools "$env:RUNNER_TEMP\aidex-ocr" --makensis "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          $postgres = Get-Content packaging/windows/postgresql.lock.json -Raw | ConvertFrom-Json
+          $archive = Join-Path $env:RUNNER_TEMP $postgres.archive
+          Invoke-WebRequest -Uri $postgres.url -OutFile $archive
+          python scripts/build_installers.py --target windows --windows-tools "$env:RUNNER_TEMP\aidex-ocr" --makensis "${env:ProgramFiles(x86)}\NSIS\makensis.exe" --windows-postgres-archive $archive
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
       # Validation artifacts only; publication and production signing are separate.
       - uses: actions/upload-artifact@v7

@@ -4,7 +4,7 @@
 
 ## Ejecutar en macOS / Visual Studio Code
 
-Se necesitan Go (descarga automática del toolchain fijado 1.27.1) y Node 22.12+.
+Se necesitan Go (descarga automática del toolchain fijado 1.27.5) y Node 22.12+.
 Desde la terminal de esta carpeta:
 
 ```sh

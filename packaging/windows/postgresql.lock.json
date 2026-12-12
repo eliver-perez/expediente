@@ -1,7 +1,8 @@
 {
   "name": "PostgreSQL",
-  "version": "18.6",
+  "version": "18.7",
   "provider": "EnterpriseDB Windows x64 binaries",
-  "archive": "postgresql-18.6-1-windows-x64-binaries.zip",
-  "sha256": "fbe23da234ee31547bf8a36d29dfd81e82b849df2d2b78d2eecb43d360252f8c"
+  "archive": "postgresql-18.7-4-windows-x64-binaries.zip",
+  "url": "https://get.enterprisedb.com/postgresql/postgresql-18.7-4-windows-x64-binaries.zip",
+  "sha256": "c9bf7cec5fc3943bd89a3212db22d23394b1b14fa021432395bd1cbd05e77347"
 }

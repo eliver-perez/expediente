@@ -34,7 +34,7 @@ flowchart LR
 
 | Capa | Tecnología / versión fijada en proyecto | Origen / alcance |
 | --- | --- | --- |
-| Servidor | Go 1.27.1; net/http ServeMux con patrones método y parámetros; database/sql;slogJSON | go.mod; cmd/gestor-documental/main.go; internal/httpapi/server.go |
+| Servidor | Go 1.27.5; net/http ServeMux con patrones método y parámetros; database/sql;slogJSON | go.mod; cmd/gestor-documental/main.go; internal/httpapi/server.go |
 | SQLite | modernc.org/sqlite1.59.0 incrustado; engine≥3.51.3 requerido, WAL+FTS5 | internal/storage/database.go; no depende sqlite3 CLI. |
 | Filesystem | fsnotify1.10.1; APIs Go os.OpenRoot; identidad física por SO | internal/libraries/watcher.go/filesystem.go/identity_*. |
 | Criptografía | x/crypto0.57, Argon2id; crypto/ed25519, SHA256; x/sys0.48, x/term0.46 | internal/identity/password.go; internal/licensing. |

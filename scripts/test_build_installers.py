@@ -3,10 +3,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import build_installers as builder
+import release_manifest
 
 
 class WindowsTemplateTests(unittest.TestCase):
@@ -76,6 +78,58 @@ class WindowsParserTests(unittest.TestCase):
         result = self.check_payload(lambda content: content.replace(b'$PreflightBinary', b'$DifferentParameter'))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Missing installer parameter', result.stdout + result.stderr)
+
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH is required for publication signature tests")
+class ReleaseManifestTests(unittest.TestCase):
+    def test_verifier_requires_authentic_metadata_and_matching_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = root / "aidex_1.0.0_arm64.deb"
+            artifact.write_bytes(b"AIDEX specimen")
+            manifest = root / "release-manifest.json"
+            revision = "a" * 40
+            release_manifest.write_manifest(manifest, {
+                "schema": release_manifest.SCHEMA,
+                "version": "1.0.0",
+                "commit": revision,
+                "artifacts": [release_manifest.artifact_record(artifact, "ubuntu", "arm64", {}, {})],
+            })
+            key = root / "publication"
+            wrong_key = root / "other"
+            for identity in (key, wrong_key):
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(identity)], check=True)
+            subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "aidex-release", str(manifest)],
+                           check=True, capture_output=True)
+            signature = manifest.with_suffix(".json.sig")
+            command = [
+                sys.executable, str(builder.ROOT / "scripts/release_manifest.py"), "verify",
+                "--manifest", str(manifest), "--signature", str(signature),
+                "--public-key", str(key.with_suffix(".pub")), "--version", "1.0.0",
+                "--commit", revision, "--platform", "ubuntu", "--architecture", "arm64", str(artifact),
+            ]
+
+            def verify():
+                return subprocess.run(command, capture_output=True, text=True, timeout=20)
+
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for option, value in (("--public-key", str(wrong_key.with_suffix(".pub"))),
+                                  ("--commit", "b" * 40), ("--architecture", "amd64")):
+                with self.subTest(option=option):
+                    index = command.index(option) + 1
+                    original = command[index]
+                    command[index] = value
+                    self.assertNotEqual(verify().returncode, 0)
+                    command[index] = original
+            original_document = manifest.read_bytes()
+            manifest.write_bytes(original_document + b" ")
+            self.assertNotEqual(verify().returncode, 0)
+            manifest.write_bytes(original_document)
+            artifact.write_bytes(b"Different specimen")
+            result = verify()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("SHA-256 incorrecto", result.stderr)
 
 
 if __name__ == '__main__':

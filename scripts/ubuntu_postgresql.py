@@ -1,4 +1,5 @@
 """Build AIDEX's private PostgreSQL runtime for Ubuntu 24.04."""
+import json
 import os
 from pathlib import Path
 import platform
@@ -102,6 +103,15 @@ def compile_runtime(archive, output, architecture):
                     run("patchelf", "--set-rpath", search_path, binary)
         verify_runtime(runtime, architecture)
         source_notice(source, output / "license")
+        tools = {
+            "ubuntu": platform.freedesktop_os_release()["PRETTY_NAME"],
+            "cc": run("cc", "--version", capture_output=True, text=True).stdout.splitlines()[0],
+            "build_packages": run("dpkg-query", "-W", "-f", "${binary:Package}=${Version}\n",
+                                  "bison", "flex", "make", "patchelf", "libc6-dev",
+                                  "libreadline-dev", "zlib1g-dev", capture_output=True,
+                                  text=True).stdout.splitlines(),
+        }
+        (output / "build-tools.json").write_text(json.dumps(tools), encoding="utf-8")
     print(f"PostgreSQL {VERSION} for Ubuntu 24.04 {architecture}: ELF runtime and dependencies verified")
 
 
@@ -131,6 +141,7 @@ def build_postgresql(archive, runtime, docs, work, architecture):
             run("docker", "rm", "-f", container, stdout=subprocess.DEVNULL)
     shutil.copytree(output / "runtime", runtime)
     shutil.copytree(output / "license", docs / "third-party" / "postgresql")
+    return json.loads((output / "build-tools.json").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

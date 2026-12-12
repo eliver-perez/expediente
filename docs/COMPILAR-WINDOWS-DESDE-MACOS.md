@@ -21,9 +21,9 @@ Estos textos informativos no modifican el contrato ni su aceptación en AIDEX.
 Se conservaron copias portátiles completas dentro del proyecto, sin instalar
 herramientas globales ni modificar macOS:
 
-| Herramienta | Versión comprobada | Ubicación |
+| Herramienta | Versión | Ubicación |
 | --- | --- | --- |
-| Go | 1.27.1, la requerida por `go.mod` | `go` en PATH |
+| Go | 1.27.5, la requerida por `go.mod` | `go` en PATH |
 | Node.js | v22.15.0; el proyecto exige >=22.12.0 | `node` y `npm` en PATH |
 | Python | 3.9.6 | `python3` en PATH; builder usa biblioteca estándar |
 | NSIS | 3.13 | `build/windows-tools/nsis/makensis` |
@@ -104,7 +104,7 @@ actualizar solo la suma del EXE, sin sobrescribir sumas de otros archivos:
 
 ## Opción completa: incorporar cambios de código, web o scripts
 
-Con las variables comunes definidas:
+Restaura el prefijo OCR vigente desde `packaging/windows/ocr-explicit.txt` con Micromamba. Descarga el ZIP de PostgreSQL 18.7 de EDB indicado en `packaging/windows/postgresql.lock.json`. El constructor comprueba su SHA-256.
 
 ```sh
 # Restaurar dependencias si aún no están disponibles.
@@ -117,7 +117,8 @@ npm --prefix web run build
 python3 scripts/build_installers.py \
   --target windows \
   --output dist/aidex-1.0.0-windows \
-  --windows-runtime-payload "$AIDEX_PAYLOAD" \
+  --windows-tools /ruta/prefix-win64 \
+  --windows-postgres-archive /ruta/postgresql-18.7-4-windows-x64-binaries.zip \
   --makensis "$AIDEX_NSIS" \
   --powershell "$AIDEX_PWSH"
 ```
@@ -126,13 +127,13 @@ Resultado:
 `dist/aidex-1.0.0-windows/AIDEX-1.0.0-Windows-amd64.exe` y `SHA256SUMS`.
 
 El script recompila `aidex-server.exe` y `AIDEX.exe` para Windows amd64 con
-`CGO_ENABLED=0`; no requiere MinGW ni Visual Studio. Valida los scripts con
-PowerShell y comprueba el runtime OCR contra el manifiesto y el lock del proyecto.
-Reutiliza solo OCR/documentación de terceros del payload anterior, no sus binarios Go.
-No hacen falta Micromamba ni descargar nuevamente OCR utilizando esta opción.
+`CGO_ENABLED=0`. Valida los scripts con PowerShell y comprueba el prefijo OCR
+contra el lock del proyecto. El payload histórico descrito arriba corresponde a
+otro lock.
 
-El builder **no compila el frontend automáticamente**, pero sí requiere los
-`node_modules` para copiar licencias incluso si los assets ya estaban construidos.
+En una compilación local de validación, construye el frontend antes de invocar el
+builder y conserva `node_modules` para copiar licencias. El modo `--release-metadata`
+vuelve a instalar las dependencias del lock y compila el frontend automáticamente.
 Si dependencias y assets están vigentes, se pueden omitir los tres comandos de
 restauración/build anteriores y ejecutar directamente `python3 ... --target windows`.
 No ejecutar el build frontend en paralelo con el empaquetado: Go incorpora esos archivos.
@@ -149,7 +150,6 @@ indicados en `package-files.json`, verificando sus hashes. El directorio final d
 contener ese manifiesto, `AIDEX.exe`, `aidex-server.exe`, `aidex.ico`, scripts,
 `tools/` y `docs/`, sin `$PLUGINSDIR` ni otros temporales de extracción.
 
-La opción completa también admite `--windows-tools` en lugar de
-`--windows-runtime-payload` cuando se dispone de un prefijo conda-forge win-64
-restaurado desde `packaging/windows/ocr-explicit.txt`. Ese prefijo no es necesario
-para los comandos concretos de este documento: el runtime verificado ya está preparado.
+Para validación local, la opción completa también admite `--windows-runtime-payload`
+si el payload extraído de un paquete de confianza coincide con el lock OCR vigente.
+Para publicación restaura un prefijo de conda-forge y usa `--windows-tools`.

@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import struct
@@ -20,7 +21,8 @@ import tempfile
 import zipfile
 
 from macos_postgresql import build_postgresql
-from postgresql_source import source_archive
+import postgresql_source
+from release_manifest import SCHEMA, artifact_record, sha256, write_manifest
 from ubuntu_postgresql import SYSTEM_DEPENDENCIES, build_postgresql as build_ubuntu_postgresql
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +34,48 @@ EPOCH = 1790294400  # Fixed packaging timestamp, 2026-09-25 UTC.
 
 def run(arguments, **kwargs):
     subprocess.run([str(argument) for argument in arguments], check=True, cwd=ROOT, timeout=600, **kwargs)
+
+
+def command_text(*arguments):
+    return subprocess.check_output([str(argument) for argument in arguments], cwd=ROOT,
+                                   text=True, timeout=60).strip()
+
+
+def clean_revision():
+    if command_text("git", "status", "--porcelain", "--untracked-files=all"):
+        raise RuntimeError("Publication metadata requires a clean Git checkout")
+    return command_text("git", "rev-parse", "HEAD")
+
+
+def publication_metadata():
+    commit = clean_revision()
+    os.environ.update(GOWORK="off", GOFLAGS="")
+    go = command_text("go", "env", "GOVERSION")
+    if go != "go" + (ROOT / ".go-version").read_text(encoding="ascii").strip():
+        raise RuntimeError("Publication requires the locked Go toolchain")
+    npm = shutil.which("npm")
+    if not npm:
+        raise RuntimeError("Publication requires npm to build the embedded frontend from its lock")
+    run([npm, "--prefix", "web", "ci", "--no-audit"])
+    run([npm, "--prefix", "web", "run", "build"])
+    lock = ROOT / "web/package-lock.json"
+    frontend = json.loads(lock.read_text(encoding="utf-8"))
+    return {
+        "schema": SCHEMA, "version": VERSION, "commit": commit, "artifacts": [],
+        "tools": {"go": go, "node": command_text("node", "--version"),
+                  "npm": command_text(npm, "--version"), "python": platform.python_version()},
+        "source_dependencies": {
+            "go_modules": command_text("go", "list", "-mod=readonly", "-m", "all").splitlines()[1:],
+            "go_sum_sha256": sha256(ROOT / "go.sum"),
+            "npm_lock_sha256": sha256(lock),
+            "npm_packages": {name: package["version"] for name, package in frontend["packages"].items() if name},
+        },
+    }
+
+
+def source_postgres_inventory():
+    return {"postgresql": {"version": postgresql_source.VERSION, "url": postgresql_source.SOURCE,
+                           "sha256": postgresql_source.SHA256}}
 
 
 def copy(source, target, mode=0o644, template=False):
@@ -48,7 +92,7 @@ def copy(source, target, mode=0o644, template=False):
 def binary(destination, system, architecture):
     destination.parent.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ, CGO_ENABLED="0", GOOS=system, GOARCH=architecture)
-    run(["go", "build", "-trimpath", "-ldflags",
+    run(["go", "build", "-trimpath", "-buildvcs=true", "-mod=readonly", "-ldflags",
          "-s -w -X gestor-documental/internal/buildinfo.Channel=production"
          + " -X gestor-documental/internal/buildinfo.Revision="+PACKAGE_REVISION
          + (" -X gestor-documental/internal/buildinfo.ServiceName=AIDEX" if system == "windows" else ""),
@@ -124,7 +168,7 @@ def macos_control_center(destination, icon, work):
     run(["codesign", "--verify", "--strict", destination])
 
 
-def macos(output, work, postgres_source):
+def macos(output, work, postgres_source, release=False):
     payload = work / "root"
     base = payload / "Library/Application Support/AIDEX"
     binary(base / "bin/aidex-server", "darwin", "arm64")
@@ -134,7 +178,7 @@ def macos(output, work, postgres_source):
     # recursivo ni interpretación de comandos procedentes del navegador.
     helper_environment = dict(os.environ, CGO_ENABLED="1", GOOS="darwin", GOARCH="arm64",
                               MACOSX_DEPLOYMENT_TARGET="13.0")
-    run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", base / "bin/aidex-folder-helper",
+    run(["go", "build", "-trimpath", "-buildvcs=true", "-mod=readonly", "-ldflags", "-s -w", "-o", base / "bin/aidex-folder-helper",
          "./cmd/macos-folder-helper"], env=helper_environment)
     run(["codesign", "--force", "--sign", "-", base / "bin/aidex-folder-helper"])
     documents(base / "docs")
@@ -162,7 +206,7 @@ def macos(output, work, postgres_source):
     info.write_bytes(plistlib.dumps(details))
     run(["codesign", "--force", "--deep", "--sign", "-", authorization_app])
     run(["codesign", "--verify", "--deep", "--strict", authorization_app])
-    run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", base / "bin/aidex-folder-picker", "./cmd/aidex-folder-picker"],
+    run(["go", "build", "-trimpath", "-buildvcs=true", "-mod=readonly", "-ldflags", "-s -w", "-o", base / "bin/aidex-folder-picker", "./cmd/aidex-folder-picker"],
         env=dict(os.environ, CGO_ENABLED="0", GOOS="darwin", GOARCH="arm64"))
     run(["codesign", "--force", "--sign", "-", base / "bin/aidex-folder-picker"])
     selection_app = apps / "Seleccionar carpeta AIDEX.app"
@@ -215,8 +259,14 @@ def macos(output, work, postgres_source):
   <pkg-ref id="app.aidex" version="1.0.0">component.pkg</pkg-ref>
 </installer-gui-script>
 ''')
-    run(["productbuild", "--distribution", distribution, "--resources", resources, "--package-path", work,
-         output / f"AIDEX-{VERSION}-macOS-arm64.pkg"])
+    artifact = output / f"AIDEX-{VERSION}-macOS-arm64.pkg"
+    run(["productbuild", "--distribution", distribution, "--resources", resources, "--package-path", work, artifact])
+    if release:
+        tools = {"macos": command_text("sw_vers", "-buildVersion"),
+                 "sdk": command_text("xcrun", "--show-sdk-version"),
+                 "clang": command_text("/usr/bin/clang", "--version").splitlines()[0],
+                 "swift": command_text("/usr/bin/swift", "--version").splitlines()[0]}
+        return artifact_record(artifact, "macos", "arm64", tools, source_postgres_inventory())
 
 
 def tar_bytes(directory):
@@ -242,12 +292,12 @@ def ar_member(stream, name, data):
         stream.write(b"\n")
 
 
-def ubuntu(output, work, architecture, postgres_source):
+def ubuntu(output, work, architecture, postgres_source, release=False):
     payload, control = work / "root", work / "control"
     docs = payload / "usr/share/doc/aidex"
-    build_ubuntu_postgresql(postgres_source, payload / "usr/lib/aidex/tools/postgresql", docs, work, architecture)
+    tools = build_ubuntu_postgresql(postgres_source, payload / "usr/lib/aidex/tools/postgresql", docs, work, architecture)
     binary(payload / "usr/lib/aidex/aidex-server", "linux", architecture)
-    run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", payload / "usr/lib/aidex/aidex-folder-picker", "./cmd/aidex-folder-picker"],
+    run(["go", "build", "-trimpath", "-buildvcs=true", "-mod=readonly", "-ldflags", "-s -w", "-o", payload / "usr/lib/aidex/aidex-folder-picker", "./cmd/aidex-folder-picker"],
         env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH=architecture))
     copy(ROOT / "packaging/ubuntu/aidex-folder-picker.desktop", payload / "usr/share/applications/aidex-folder-picker.desktop")
     # The Ubuntu minimal profile can omit /usr/share/doc during installation.
@@ -267,7 +317,8 @@ Priority: optional
 Architecture: {architecture}
 Maintainer: AIDEX
 Installed-Size: {size}
-Depends: adduser, util-linux, systemd, python3, poppler-utils, tesseract-ocr, tesseract-ocr-spa, tesseract-ocr-eng, fonts-dejavu-core, {SYSTEM_DEPENDENCIES}
+Pre-Depends: python3
+Depends: adduser, util-linux, systemd, poppler-utils, tesseract-ocr, tesseract-ocr-spa, tesseract-ocr-eng, fonts-dejavu-core, {SYSTEM_DEPENDENCIES}
 Recommends: libreoffice-writer, libreoffice-calc, zenity | kdialog, desktop-file-utils
 Description: AIDEX - Aplicación de Indexación Digital de Expedientes
  Servicio local de biblioteca digital. Datos conservados incluso al desinstalar.
@@ -275,11 +326,14 @@ Description: AIDEX - Aplicación de Indexación Digital de Expedientes
 """)
     for name in ["preinst", "postinst", "prerm", "postrm"]:
         copy(ROOT / "packaging/ubuntu" / name, control / name, 0o755, template=True)
-    with (output / f"aidex_{DEB_VERSION}_{architecture}.deb").open("wb") as stream:
+    artifact = output / f"aidex_{DEB_VERSION}_{architecture}.deb"
+    with artifact.open("wb") as stream:
         stream.write(b"!<arch>\n")
         ar_member(stream, "debian-binary", b"2.0\n")
         ar_member(stream, "control.tar.gz", tar_bytes(control))
         ar_member(stream, "data.tar.gz", tar_bytes(payload))
+    if release:
+        return artifact_record(artifact, "ubuntu", architecture, tools, source_postgres_inventory())
 
 
 def windows_tools(prefix, destination, docs):
@@ -311,6 +365,14 @@ def windows_tools(prefix, destination, docs):
         if not expected or hashlib.sha256(source.read_bytes()).hexdigest() != expected:
             raise RuntimeError(f"Windows runtime file differs from package metadata: {source}")
         copy(source, target)
+
+    def copy_verified_tree(source, target):
+        files = sorted(path for path in source.rglob("*") if path.is_file())
+        if not files:
+            raise RuntimeError(f"Windows runtime data is missing: {source}")
+        for path in files:
+            copy_verified(path, target / path.relative_to(source))
+
     # DLLs beside the four executables are found without global PATH modification.
     for source in sorted(prefix.rglob("*.dll")):
         target = destination / "Library/bin" / source.name
@@ -322,11 +384,11 @@ def windows_tools(prefix, destination, docs):
     for name in ["spa", "eng", "osd"]:
         copy_verified(prefix / "share/tessdata" / (name + ".traineddata"), destination / "tessdata" / (name + ".traineddata"))
     for component in ["configs", "tessconfigs"]:
-        shutil.copytree(prefix / "Library/share/tessdata" / component, destination / "tessdata" / component)
+        copy_verified_tree(prefix / "share/tessdata" / component, destination / "tessdata" / component)
     # conda-forge's windows-data.patch removes BOTH bin and Library from the DLL
     # path, then appends share/poppler. Preserve that upstream relative layout.
-    shutil.copytree(prefix / "share/poppler", destination / "share/poppler")
-    shutil.copytree(prefix / "fonts", destination / "fonts")
+    copy_verified_tree(prefix / "share/poppler", destination / "share/poppler")
+    copy_verified_tree(prefix / "fonts", destination / "fonts")
     font_config = destination / "fonts.conf"
     font_config.write_text('<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">'
                            '<fontconfig><dir prefix="relative">fonts</dir>'
@@ -377,9 +439,7 @@ def windows_postgresql(archive, destination, docs):
     lock = json.loads((ROOT / "packaging/windows/postgresql.lock.json").read_text(encoding="utf-8"))
     if archive.name != lock["archive"]:
         raise RuntimeError("Windows PostgreSQL archive name differs from lock")
-    with archive.open("rb") as archive_file:
-        digest = hashlib.file_digest(archive_file, "sha256").hexdigest()
-    if digest != lock["sha256"]:
+    if sha256(archive) != lock["sha256"]:
         raise RuntimeError("Windows PostgreSQL archive differs from lock")
     required = {"bin/initdb.exe", "bin/pg_ctl.exe", "bin/postgres.exe",
                 "lib/unaccent.dll", "share/extension/unaccent.control",
@@ -497,7 +557,7 @@ def check_windows_icon(executable, gui=False):
     print(f"Windows icon resources: {executable.name}: {sorted(sizes)} OK")
 
 
-def windows(output, work, prefix, makensis, postgres_archive, powershell=None, prior_runtime=None):
+def windows(output, work, prefix, makensis, postgres_archive, powershell=None, prior_runtime=None, release=False):
     if (not prefix and not prior_runtime) or not makensis or not postgres_archive:
         raise RuntimeError("Windows requires OCR runtime, --windows-postgres-archive, and --makensis")
     powershell = powershell or shutil.which("powershell.exe") or shutil.which("pwsh")
@@ -517,7 +577,7 @@ def windows(output, work, prefix, makensis, postgres_archive, powershell=None, p
     # The checked-in .syso resources are reproducible from the existing brand SVG.
     copy(ROOT / "packaging/windows/aidex.ico", payload / "aidex.ico")
     binary(payload / "aidex-server.exe", "windows", "amd64")
-    run(["go", "build", "-trimpath", "-ldflags", "-s -w -H windowsgui", "-o", payload / "AIDEX.exe", "./cmd/aidex-launcher"],
+    run(["go", "build", "-trimpath", "-buildvcs=true", "-mod=readonly", "-ldflags", "-s -w -H windowsgui", "-o", payload / "AIDEX.exe", "./cmd/aidex-launcher"],
         env=dict(os.environ, CGO_ENABLED="0", GOOS="windows", GOARCH="amd64"))
     check_windows_icon(payload / "aidex-server.exe")
     check_windows_icon(payload / "AIDEX.exe", gui=True)
@@ -550,11 +610,22 @@ def windows(output, work, prefix, makensis, postgres_archive, powershell=None, p
         if (candidate / "Stubs").is_dir():
             environment.setdefault("NSISDIR", str(candidate))
             break
+    artifact = output / f"AIDEX-{package_version}-Windows-amd64.exe"
     run([makensis, f"{define}VERSION={package_version}", f"{define}STAGE={payload}{os.sep}",
-         f"{define}OUTPUT={output / ('AIDEX-' + package_version + '-Windows-amd64.exe')}", ROOT / "packaging/windows/installer.nsi"], env=environment)
+         f"{define}OUTPUT={artifact}", ROOT / "packaging/windows/installer.nsi"], env=environment)
     copy(payload / "docs/windows-ocr.lock.json", output / "windows-ocr.lock.json")
     copy(ROOT / "packaging/windows/ocr-explicit.txt", output / "windows-ocr-explicit.txt")
     copy(ROOT / "docs/PRUEBAS-WINDOWS-1.0.0.md", output / "PRUEBAS-WINDOWS-1.0.0.md")
+    if release:
+        version_option = "/VERSION" if os.name == "nt" else "-VERSION"
+        tools = {"nsis": command_text(makensis, version_option),
+                 "powershell": command_text(powershell, "-NoProfile", "-NonInteractive",
+                                            "-Command", "$PSVersionTable.PSVersion.ToString()")}
+        dependencies = {
+            "postgresql": json.loads((payload / "docs/postgresql-runtime.json").read_text(encoding="utf-8")),
+            "pdf_ocr": json.loads((payload / "docs/windows-ocr.lock.json").read_text(encoding="utf-8")),
+        }
+        return artifact_record(artifact, "windows", "amd64", tools, dependencies)
 
 
 def main():
@@ -574,9 +645,16 @@ def main():
                         help="Ubuntu architectures to build (default: both)")
     parser.add_argument("--ubuntu-postgres-source", type=Path,
                         help="Local copy of the pinned PostgreSQL source archive")
+    parser.add_argument("--release-metadata", action="store_true",
+                        help="Rebuild the frontend from the lock and record installer provenance in an empty output directory")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
+    artifacts = []
+    if args.release_metadata:
+        if any(output.iterdir()) or args.windows_runtime_payload:
+            parser.error("Publication requires an empty output directory and a fresh locked Windows runtime")
+        publication = publication_metadata()
     targets = ["macos", "ubuntu", "windows"] if args.target == "all" else [args.target]
     for target in targets:
         # NSIS reads the staged files directly; keep its Windows stage on the
@@ -584,16 +662,21 @@ def main():
         with tempfile.TemporaryDirectory(prefix="aidex-package-", dir=output if target == "windows" else None) as directory:
             work = Path(directory).resolve()
             if target == "windows":
-                windows(output, work, args.windows_tools, args.makensis, args.windows_postgres_archive, args.powershell,
-                        args.windows_runtime_payload)
+                artifacts.append(windows(output, work, args.windows_tools, args.makensis, args.windows_postgres_archive,
+                                         args.powershell, args.windows_runtime_payload, args.release_metadata))
             elif target == "ubuntu":
-                archive = source_archive(args.ubuntu_postgres_source, work)
+                archive = postgresql_source.source_archive(args.ubuntu_postgres_source, work)
                 architectures = ["amd64", "arm64"] if args.ubuntu_arch == "all" else [args.ubuntu_arch]
                 for architecture in architectures:
                     (work / architecture).mkdir()
-                    ubuntu(output, work / architecture, architecture, archive)
+                    artifacts.append(ubuntu(output, work / architecture, architecture, archive, args.release_metadata))
             else:
-                macos(output, work, args.macos_postgres_source)
+                artifacts.append(macos(output, work, args.macos_postgres_source, args.release_metadata))
+    if args.release_metadata:
+        if clean_revision() != publication["commit"]:
+            raise RuntimeError("The Git checkout changed during packaging")
+        publication["artifacts"] = artifacts
+        write_manifest(output / "release-manifest.json", publication)
     if targets == ["macos"]:
         print(f"Installer: {output / f'AIDEX-{VERSION}-macOS-arm64.pkg'}")
         return
@@ -604,7 +687,7 @@ def main():
     records = []
     for artifact in sorted(output.rglob("*")):
         if artifact.is_file() and artifact.name != "SHA256SUMS" and not any(part.startswith(".") for part in artifact.relative_to(output).parts):
-            records.append(hashlib.sha256(artifact.read_bytes()).hexdigest() + "  " + artifact.relative_to(output).as_posix())
+            records.append(sha256(artifact) + "  " + artifact.relative_to(output).as_posix())
     (output / "SHA256SUMS").write_text("\n".join(records) + "\n")
     print(f"Installers: {output}")
 

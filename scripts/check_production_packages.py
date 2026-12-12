@@ -126,6 +126,7 @@ def main():
                 assert f'Architecture: {architecture}\n' in control
                 assert 'Replaces:' not in control
                 assert 'Conflicts:' not in control
+                assert 'Pre-Depends: python3\n' in control
                 assert 'poppler-utils' in control and 'tesseract-ocr-spa' in control
                 for name in ['preinst', 'postinst', 'prerm', 'postrm']:
                     text = archive.extractfile('./' + name).read().decode('utf-8')
@@ -135,7 +136,7 @@ def main():
                     path.write_text(text)
                     command(['sh', '-n', path])
                 postinst = archive.extractfile('./postinst').read().decode()
-                assert postinst.index(' migrate --config ') < postinst.index('package-version')
+                assert postinst.index(' migrate --config ') < postinst.index('aidex_package_version write')
             with tarfile.open(fileobj=io.BytesIO(entries['data.tar.gz'])) as archive:
                 for member in archive:
                     path = PurePosixPath(member.name)

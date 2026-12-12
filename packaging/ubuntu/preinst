@@ -2,21 +2,22 @@
 set -eu
 @PROFILE@
 aidex_select_profile
-if [ -f "$DATA/package-version" ]; then
-    case "$(cat "$DATA/package-version")" in
-        '@VERSION@') ;;
-        *) echo 'Versión de datos no compatible. Se conservan los datos.' >&2; exit 1 ;;
-    esac
+installed_version=$(aidex_package_version read '@VERSION@')
+if [ -z "$installed_version" ] && getent passwd "$ACCOUNT" >/dev/null; then
+    installed_version=$(aidex_package_version legacy '@VERSION@')
 fi
-if [ -f "$CONFIG" ] && [ ! -f "$DATA/package-version" ]; then
-    echo 'Configuración existente sin versión de paquete. Requiere revisión.' >&2; exit 1
-fi
-if [ -f "$CONFIG" ]; then
-    /usr/bin/python3 - "$CONFIG" <<'PY'
-import json, os, sys
+if [ -e "$CONFIG" ]; then
+    if [ -z "$installed_version" ]; then
+        echo 'Configuración existente sin versión de paquete. Requiere revisión.' >&2; exit 1
+    fi
+    runuser -u "$ACCOUNT" -- /usr/bin/python3 -I - "$CONFIG" <<'PY'
+import json, os, stat, sys
 
 try:
-    with open(sys.argv[1], encoding="utf-8") as config:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, encoding="utf-8") as config:
+        if not stat.S_ISREG(os.fstat(config.fileno()).st_mode):
+            raise ValueError
         state = json.load(config)["state_directory"]
     if not os.path.isabs(state):
         raise ValueError

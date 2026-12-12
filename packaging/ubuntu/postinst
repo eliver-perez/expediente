@@ -16,15 +16,13 @@ if [ "$1" = configure ]; then
     runuser -u "$ACCOUNT" -- "$BINARY" check-state --config "$CONFIG"
     runuser -u "$ACCOUNT" -- "$BINARY" configure-license --config "$CONFIG"
     runuser -u "$ACCOUNT" -- "$BINARY" migrate --config "$CONFIG"
-    printf '%s\n' '@VERSION@' > "$DATA/package-version"
-    chown "$ACCOUNT:$ACCOUNT" "$DATA/package-version"
-    chmod 600 "$DATA/package-version"
+    aidex_package_version write '@VERSION@' >/dev/null
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
         if [ -f "$DATA/service-enabled" ]; then
             systemctl enable --now "$UNIT"
             systemctl is-active --quiet "$UNIT"
-            port=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8"))["listen_address"].rsplit(":",1)[1])' "$CONFIG")
+            port=$(runuser -u "$ACCOUNT" -- /usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8"))["listen_address"].rsplit(":",1)[1])' "$CONFIG")
             attempt=0
             while [ "$attempt" -lt 30 ]; do
                 if runuser -u "$ACCOUNT" -- "$BINARY" check-network --config "$CONFIG" >/dev/null 2>&1; then break; fi

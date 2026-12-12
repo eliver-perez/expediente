@@ -14,11 +14,15 @@ El instalador elevado prepara AIDEX-LAN-TCP en PersistentStore, grupo AIDEX, lim
 
 Comprueba `dpkg --print-architecture`. Instala `sudo apt install ./aidex_1.0.0_arm64.deb` o su equivalente amd64; ejecuta `sudo aidex-admin`. Servicio aidex.service, usuario/grupo aidex sin login, backend /usr/lib/aidex/aidex-server, configuración /etc/aidex/config.json, datos /var/lib/aidex/state. Directorios privados 0700; archivos sensibles 0600. Las dependencias incluyen Poppler y Tesseract spa/eng; LibreOffice Writer/Calc son recomendaciones para previews.
 
+Para sustituir una compilación anterior de la misma versión 1.0.0, usa `sudo apt install --reinstall ./aidex_1.0.0_arm64.deb` o su equivalente amd64. El marcador de versión se conserva en `/var/lib/aidex-package`, bajo control de root.
+
 El paquete incluye PostgreSQL 18.7 y la extensión `unaccent`. La instalación crea el clúster y sus credenciales bajo `/var/lib/aidex/state/postgresql` con la cuenta `aidex`. El backend inicia y detiene el motor junto con `aidex.service`. PostgreSQL escucha exclusivamente en `127.0.0.1` en un puerto privado persistente, también cuando el acceso web de AIDEX está en modo LAN. Las reinstalaciones conservan el clúster y la configuración actual. Se admiten instalaciones nuevas o con estado PostgreSQL existente.
 
 Administración: `sudo systemctl start aidex.service`, `sudo systemctl stop aidex.service`, `sudo systemctl status aidex.service`, `sudo journalctl -u aidex.service --no-pager -n 100`. Diagnóstico: `sudo -u aidex /usr/lib/aidex/aidex-server doctor --config /etc/aidex/config.json --sample-directory /usr/share/aidex/samples`. Desinstalación: `sudo aidex-uninstall`; APT remove/purge conserva configuración, cuenta y datos. El asistente ofrece borrado de metadatos con confirmación, manteniendo documentos físicos.
 
 Con las dependencias de Ubuntu presentes, `sudo dpkg -i ./aidex_1.0.0_$(dpkg --print-architecture).deb` instala AIDEX sin conexión. Si necesitas llevar también las dependencias, extrae el paquete con `dpkg-deb -x` y ejecuta `usr/share/doc/aidex/offline/prepare-offline.sh` desde la carpeta extraída, en Ubuntu 24.04 de igual arquitectura. Usa el `install.sh` generado en el equipo desconectado. El instalador verifica hashes y arquitectura; el repositorio temporal admite rutas con espacios. No se deshabilita ni reconfigura el firewall del sistema.
+
+Verifica el manifiesto de publicación y el SHA-256 del instalador o del archivo offline antes de abrirlo o ejecutar comandos privilegiados. Obtén la clave pública de publicación por un canal confiable independiente del paquete. El instalador offline comprueba además los hashes del contenido extraído.
 
 ## macOS
 

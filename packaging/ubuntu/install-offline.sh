@@ -19,4 +19,4 @@ printf 'deb [trusted=yes] file:%s ./\n' "$temporary/repository" > "$temporary/so
 options=(-o "Dir::Etc::sourcelist=$temporary/sources.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$temporary/lists" -o APT::Get::List-Cleanup=0)
 # APT reads only this local repository for this invocation; no permanent source is added.
 apt-get "${options[@]}" update
-apt-get "${options[@]}" --yes --no-install-recommends install "aidex=$package_version"
+apt-get "${options[@]}" --yes --no-install-recommends --reinstall install "aidex=$package_version"

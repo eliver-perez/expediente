@@ -12,6 +12,8 @@ las licencias de estas dependencias.
 - Ubuntu amd64 y arm64: PostgreSQL 18.7 privado con `unaccent`, compilado desde la misma
   fuente oficial. Licencia y origen en `/usr/share/doc/aidex/third-party/postgresql/`.
   Las bibliotecas del sistema y las herramientas PDF/OCR provienen de Ubuntu 24.04.
+- Windows amd64: PostgreSQL 18.7 privado con `unaccent`, del archivo binario oficial de EDB.
+  `docs/postgresql-runtime.json` registra el origen y el SHA-256 publicado por EDB.
 - Windows: compilaciones conda-forge. `windows-ocr.lock.json` identifica URL, versión, build, licencia y SHA256
   del paquete original. `docs/third-party/` conserva avisos, recetas de construcción y parches de sus proveedores.
   Se distribuyen DLL, cuatro ejecutables PDF/OCR, datos de Poppler, fuentes e idiomas spa/eng/osd seleccionados.

@@ -31,9 +31,13 @@ PostgreSQL recoge las entidades, permisos, restricciones e índices existentes.
 - Clúster privado por instalación, binarios y datos separados, credenciales
   protegidas, autenticación SCRAM, acceso por loopback y puerto propio. El
   aprovisionamiento no debe usar ni modificar clústeres ajenos.
-- Windows incluye el runtime PostgreSQL 18.6 privado. macOS ARM64 incluye
-  PostgreSQL 18.7 compilado desde el código fuente oficial. El empaquetado
-  PostgreSQL de Ubuntu AMD64/ARM64 sigue pendiente.
+- Windows incluye el runtime PostgreSQL 18.7 privado de EDB. macOS ARM64 incluye
+  PostgreSQL 18.7 compilado desde el código fuente oficial. Ubuntu AMD64/ARM64
+  compila la misma fuente y distribuye su runtime privado.
+- Al actualizar un clúster 18.x se sustituyen los binarios con el servicio detenido.
+  Comprueba los índices que puedan estar afectados por los avisos de 18.7, incluidos
+  los GIN usados para búsqueda, y reindexa solo los que correspondan bajo administración
+  local. [Notas de actualización de PostgreSQL 18.7](https://www.postgresql.org/docs/release/18.7/)
 
 Referencias técnicas: [pgx stdlib](https://pkg.go.dev/github.com/jackc/pgx/v5/stdlib),
 [búsqueda textual](https://www.postgresql.org/docs/18/textsearch-controls.html),
