@@ -6,7 +6,7 @@
 | 2 de 5 | AID-02, AID-03, AID-04, AID-12, AID-16, AID-17, AID-23, AID-24, AID-25 | Correcciones verificadas en macOS. Pendiente la ejecución nativa en Windows y Ubuntu. |
 | 3 de 5 | AID-05, AID-08, AID-13, AID-15, AID-20 | Correcciones verificadas en macOS. Pendiente la ejecución nativa en Windows y Ubuntu. |
 | 4 de 5 | AID-06, AID-09, AID-14 | Correcciones verificadas en macOS. HTTP LAN conserva un riesgo residual aceptado. Validación nativa de Windows y Ubuntu pendiente. |
-| 5 de 5 | Por incorporar | Pendiente |
+| 5 de 5 | AID-07, AID-10, AID-11, AID-21, AID-22, AID-26 | Correcciones implementadas. Validaciones nativas y evidencia de los artefactos comerciales pendientes. |
 
 La etapa 1 se registró el 7 de diciembre de 2026 en `feature/postgresql` con las correcciones del commit `0eb7cd5`. El informe original de Astra quedó en el commit documental `cc1e5fe` con SHA‑256 `296c069dae07eff68c762fc7bd079790ecece8db996316b8fa75122161a51c4a`. [Informe original de Astra](AUDITORIA_INTEGRAL_AIDEX_1.0.0.md)
 
@@ -27,8 +27,6 @@ Pasaron los 12 casos dirigidos seleccionados y sus subcasos. Se usaron Go 1.27.1
 
 **Estado.** Corregido y verificado en macOS. Los parciales históricos sin identidad comprobable se conservan. Una operación histórica ya publicada puede continuar si el diario conserva la identidad del definitivo y la verificación de los bytes coincide. Si falta esa evidencia y el destino está ocupado, la operación queda para revisión.
 
-**Validación pendiente.** En Windows, ejecutar los casos de interrupción y sustitución con la cuenta del servicio en NTFS, incluida una raíz compartida con ACL heredadas. En Ubuntu, repetirlos en ext4 y comprobar el registro de identidad de nacimiento del archivo, los permisos del directorio y la sincronización tras un reinicio.
-
 ### AID-18 · Reintento de restauración con archivos parciales
 
 **Corrección.** La restauración completa usa la misma publicación por identidad para documentos administrados y cargas privadas. Un reintento puede descartar y volver a copiar su propio parcial incompleto. Para reutilizar un definitivo debe coincidir la identidad registrada y deben verificarse sus bytes. El reintento comprueba el espacio para las nuevas copias. Antes de importar los datos lógicos se vuelven a comprobar identidad, tamaño y SHA‑256 de las copias publicadas. La carga privada restaurada recibe su identidad local.
@@ -41,8 +39,6 @@ Pasaron los 12 casos dirigidos seleccionados y sus subcasos. Se usaron Go 1.27.1
 - `TestRestoreCollisionLeavesOriginalAndLogicalStateUntouchedUntilRetry` pasó con una colisión inicial y un rollback posterior de PostgreSQL. Después del rollback se reutilizó la copia publicada con la misma identidad y SHA‑256. Se conservaron el original de origen y el archivo ajeno del destino. `TestBasicAndFullTransferNeverMoveLicenseOrOriginals` verificó las transferencias lógica y completa, incluida una carga privada.
 
 **Estado.** Corregido y verificado en macOS. Un definitivo creado antes de la corrección sin identidad registrada se conserva como colisión. Para reanudar ese caso se puede seleccionar otro destino compatible o apartar la entrada tras identificarla. La restauración completa requiere un destino que permita comprobar la identidad de los archivos, aislar el parcial y publicar mediante enlace sin reemplazo.
-
-**Validación pendiente.** En Windows, verificar el enlace sin reemplazo y el reintento con el servicio en NTFS. En Ubuntu, comprobar la recuperación tras un corte en ext4 y la sincronización del directorio. En ambos sistemas quedan pendientes los casos nativos de colisión con el mismo contenido y rollback después de publicar.
 
 ### AID-19 · Consistencia de PostgreSQL y las operaciones sobre disco
 
@@ -57,8 +53,6 @@ Pasaron los 12 casos dirigidos seleccionados y sus subcasos. Se usaron Go 1.27.1
 
 **Estado.** Corregido y verificado en macOS.
 
-**Validación pendiente.** En Windows, ejecutar los fallos de commit, reinicio y expulsión con un archivo de caché abierto en NTFS. En Ubuntu, repetir los casos de retención y caché, incluida la sincronización posterior a la retirada física. En ambos queda pendiente ejecutar de forma nativa la repetición con SQLSTATE `40001`.
-
 ## Etapa 2 de 5
 
 Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL desechable 18.6 y datos sintéticos. Pasaron 22 casos dirigidos y sus subcasos, incluidas las regresiones de AID-01, AID-18 y AID-19. Pasaron la comprobación de tipos de la interfaz y la compilación cruzada para Windows amd64 y Linux amd64 y arm64. Los paquetes producidos usan el formato portable 1 y el esquema PostgreSQL de la etapa 1. Las correcciones quedaron en los commits `d040b11` y `484b2d8`. La prueba ZIP64 quedó en `b39e4c6`.
@@ -71,7 +65,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID02RestoreAuthorityRevalidated` comprobó una cuenta deshabilitada, un rol retirado, un permiso revocado y un administrador vigente. Las denegaciones dejaron intactos el destino y los usuarios. La comprobación dentro de la transacción rechazó los tres casos revocados.
 
-**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir la restauración programada y la revocación antes de reiniciar la cuenta del servicio.
+**Estado.** Corregido y verificado en macOS.
 
 ### AID-03 · Capacidad compatible del respaldo portable
 
@@ -81,7 +75,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID03LargeRootInventoryRemainsRestorable` completó la generación, la inspección y la restauración con un manifiesto de 4 891 302 bytes, 4 001 raíces y dos archivos físicos. `TestAID03LargeManifestGenerationInspectionAndRestore` completó la generación, la inspección y la restauración de 32 002 archivos físicos con un manifiesto de 4 553 558 bytes en 9 minutos y 25 segundos. Se verificó la publicación paralela con el detector de carreras de Go en el caso de las 4 001 raíces. `TestAID03ZIP64InventoryCapacity` verificó 65 537 entradas en un solo ZIP64. La transferencia cifrada de tamaño menor se verificó con `TestBasicAndFullTransferNeverMoveLicenseOrOriginals`.
 
-**Estado.** Corrección aplicada al formato portable de AIDEX 1.0.0. En Windows y Ubuntu queda pendiente ejecutar ambos perfiles de inventario, incluido el caso de escala con `AIDEX_TEST_LARGE_BACKUP=1` y un plazo de prueba apropiado para las escrituras sincronizadas.
+**Estado.** Corrección aplicada al formato portable de AIDEX 1.0.0.
 
 ### AID-04 · Correspondencia con la versión documental
 
@@ -91,7 +85,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID04RestorationBindsDocumentAndUploadVersions` rechazó dos ZIP que pasaban la verificación interna del manifiesto. Uno indicaba un tamaño lógico incorrecto y el otro asociaba la carga privada con un SHA‑256 lógico distinto. El paquete correcto pasó.
 
-**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir las comprobaciones tras la publicación en NTFS y ext4.
+**Estado.** Corregido y verificado en macOS.
 
 ### AID-12 · Separación de raíces entre bibliotecas
 
@@ -101,7 +95,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID12RestorePreflightRejectsOverlapAndAliases` aceptó raíces disjuntas y rechazó una raíz anidada y dos referencias al mismo directorio. `TestBasicRestoreMapsAndVerifiesPhysicalReferences` comprobó el recorrido completo de una reasignación válida.
 
-**Estado.** Corregido y verificado en macOS. Queda pendiente repetir el aislamiento con alias nativos de NTFS y montajes de Ubuntu.
+**Estado.** Corregido y verificado en macOS.
 
 ### AID-16 · Auditoría de respaldos y transferencias
 
@@ -111,7 +105,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID16BackupAuditingIsRequiredAndCorrelated` forzó errores de PostgreSQL en generación y descarga. La descarga bloqueada entregó cero bytes del paquete. El resultado de una transferencia se recuperó tras reiniciar y mantuvo el identificador y la IP de la solicitud original.
 
-**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir la recuperación del diario y la correlación de solicitudes LAN en una instancia nativa.
+**Estado.** Corregido y verificado en macOS.
 
 ### AID-17 · Recuperación de temporales de inspección
 
@@ -121,7 +115,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID17RestartsCleanOnlyIdentifiedInspectionFiles` simuló cortes durante la recepción y la inspección, reconoció un commit ya aplicado con la licencia inactiva en el destino, retiró el esquema temporal y conservó una inspección válida y los archivos ajenos.
 
-**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu quedan pendientes las comprobaciones con cortes reales del proceso, sincronización y ACL bajo la cuenta del servicio.
+**Estado.** Corregido y verificado en macOS.
 
 ### AID-23 · Transferencias HTTP e inspección prolongada
 
@@ -131,7 +125,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID23SlowTransferAndAsynchronousInspection` usó un servidor HTTP real con plazos generales inferiores a las pausas de carga y descarga. Ambas transferencias terminaron. El cliente recibió el estado de inspección, consultó su resultado y descartó la vista previa.
 
-**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente probar una transferencia lenta por LAN y los plazos del proxy cuando exista.
+**Estado.** Corregido y verificado en macOS.
 
 ### AID-24 · Espacio necesario por volumen
 
@@ -141,7 +135,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID24SpaceByVolumeBeforePublication` simuló un volumen de cargas lleno con espacio suficiente en el destino de los documentos. La restauración se detuvo antes de publicar. Se comprobó la suma de dos asignaciones en un mismo volumen, el espacio de PostgreSQL y la coexistencia del temporal cifrado y su copia de trabajo. La regresión `TestAID18InterruptedEntryAndIdenticalForeignFiles` acreditó espacio solo al parcial cuya identidad constaba en el registro.
 
-**Estado.** Corregido y verificado en macOS con volúmenes simulados. En Windows y Ubuntu queda pendiente repetir con volúmenes locales separados y cuotas reales.
+**Estado.** Corregido y verificado en macOS con volúmenes simulados.
 
 ### AID-25 · Órdenes de eliminación procedentes de otro equipo
 
@@ -151,7 +145,7 @@ Validación del 10 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Pruebas y resultado.** `TestAID25PortableDeletionEvidenceCannotRun` restauró órdenes pendientes, en ejecución, fallidas, sin confirmar y concluidas. Arrancó el trabajador y comprobó la conservación de los documentos y su evidencia.
 
-**Estado.** Corregido y verificado en macOS. En Windows y Ubuntu queda pendiente repetir el arranque nativo con órdenes históricas y validar la confirmación de un plan nuevo.
+**Estado.** Corregido y verificado en macOS.
 
 ## Etapa 3 de 5
 
@@ -167,8 +161,6 @@ Validación del 11 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 
 **Estado.** Corregido y verificado en macOS.
 
-**Validación pendiente.** En Windows y Ubuntu queda pendiente repetir la visualización de rutas del sistema y la autorización de listados, detalles y filtros con PostgreSQL nativo.
-
 ### AID-08 · Suspensión documental al terminar la tolerancia
 
 **Corrección.** El backend clasifica las rutas HTTP por finalidad y aplica la política de licencia antes de atenderlas. El límite de tolerancia es exclusivo. A partir del instante final quedan suspendidas las consultas y modificaciones documentales. La administración esencial y la exportación autorizada permanecen disponibles. La restauración verifica la licencia antes de preparar archivos, al entrar en la transacción y antes de confirmar. Los trabajos pendientes obedecen la vigencia y mantienen sus datos para reanudar tras una renovación. Las conciliaciones de operaciones ya confirmadas se realizan con la evidencia de identidad registrada. El contrato integrado de licencia se actualizó a `1.0-borrador-2026-12-11` y exige aceptar el texto actualizado.
@@ -178,8 +170,6 @@ Validación del 11 de diciembre de 2026 en macOS arm64 con Go 1.27.1, PostgreSQL
 **Pruebas y resultados.** Pasaron los límites exactos de vigencia y tolerancia, la regresión de reloj, la renovación firmada, la perpetua desconectada y la revocación firmada del simulador. `TestAID08HTTPSubscriptionExpiryRecoveryAndBackup` comprobó la suspensión documental, la revocación de sesiones y la generación y descarga de un respaldo con licencia vencida. `TestAID08ScheduledRestoreWaitsForLicenseAndRechecksBeforeCommit` verificó espera antes de aplicar, rollback al vencer durante la transacción, reanudación tras renovar e identidad y SHA‑256 del original. `TestAID08ExpiredSubscriptionSuspendsDocumentsAndRenewalPreservesIndex` comprobó bloqueo de descargas, cargas, clasificación, verificación, extracción y vistas previas, y conservación del original y del estado indexado al renovar. Pasaron las pruebas del contrato en compilación de producción, de pausa y reanudación de trabajos, y el recorrido de Chrome de activación, recuperación, suspensión y reactivación.
 
 **Estado.** Corregido y verificado en macOS.
-
-**Validación pendiente.** En Windows y Ubuntu queda pendiente comprobar con las cuentas del servicio la renovación fuera de línea, la pausa y reanudación de trabajadores y la restauración que queda pendiente al terminar la tolerancia.
 
 #### Matriz de licencia
 
@@ -206,8 +196,6 @@ La fila de suspensión también aplica a una suscripción revocada que agotó su
 
 **Estado.** Corregido y verificado en macOS.
 
-**Validación pendiente.** En Windows y Ubuntu queda pendiente repetir el reintento y la limpieza con la cuenta del servicio. En ambos se debe comprobar la conservación de los originales por identidad y SHA‑256.
-
 ### AID-15 · Consultas pasivas y vencimiento de sesión
 
 **Corrección.** La autenticación HTTP consulta la sesión sin alterar la última actividad. La interfaz notifica interacciones de puntero y teclado verificadas por el navegador a un endpoint con CSRF. Las consultas periódicas, el foco de ventana y el seguimiento de trabajos quedan pasivos. Se conservan la sesión única, el vencimiento absoluto y la revocación. La ruta directa de Respaldos carga la pantalla tanto al abrirla en otra pestaña como al recargar.
@@ -218,8 +206,6 @@ La fila de suspensión también aplica a una suscripción revocada que agotó su
 
 **Estado.** Corregido y verificado en macOS.
 
-**Validación pendiente.** En Windows y Ubuntu queda pendiente repetir la prueba de navegador con ambas pantallas abiertas y comprobar la actividad al interactuar por teclado y puntero.
-
 ### AID-20 · Visibilidad de bibliotecas archivadas
 
 **Corrección.** Las notificaciones pendientes, su confirmación y las consultas de duplicados comparten los requisitos de biblioteca activa, membresía, permiso y visibilidad documental. Los conteos y la lista de duplicados usan la misma selección. El Dashboard omite las vistas previas en cola de bibliotecas archivadas y el archivado o la restauración invalida la caché de agregados y de bibliotecas del Dashboard. Las membresías y el historial se preservan.
@@ -229,8 +215,6 @@ La fila de suspensión también aplica a una suscripción revocada que agotó su
 **Pruebas y resultados.** `TestAID20ArchivedLibrariesLeaveOperationalViewsUntilRestored` comprobó notificaciones, confirmación, listados y conteos de duplicados, detalle, cachés del Dashboard y vistas previas en cola antes y después de archivar y restaurar. Se verificaron las membresías, la evidencia de auditoría y la identidad y SHA‑256 de los dos archivos sintéticos originales.
 
 **Estado.** Corregido y verificado en macOS.
-
-**Validación pendiente.** En Windows y Ubuntu queda pendiente repetir el ciclo de archivado y restauración sobre una raíz vinculada con PostgreSQL nativo.
 
 Las regresiones dirigidas de AID-01, AID-18 y AID-19 incluyeron sustitución de parciales, reintento y reconciliación después de rollback. La prueba de transferencia básica y completa comprobó la conservación de originales y el aislamiento de la licencia de origen. También pasaron las regresiones de auditoría de generación y descarga de respaldos (AID-16) y de transferencia lenta e inspección asíncrona (AID-23).
 
@@ -290,10 +274,108 @@ Actualizar o reinstalar conservando estado y configuración preserva la confianz
 
 **Archivos.** `internal/processoutput/{capture,capture_test}.go`, `internal/extraction/{pdf,output_test}.go` e `internal/network/{firewall,firewall_output_test}.go`.
 
-### Validaciones de plataforma pendientes
+## Etapa 5 de 5
 
-| Plataforma | Evidencia de esta etapa | Ejecución pendiente |
-|---|---|---|
-| macOS arm64 | Servicio y clientes TLS reales, PostgreSQL desechable, Chrome, comprobación de tipos Swift y sintaxis de administración. Los almacenes de confianza del equipo se conservaron. | Con el servicio empaquetado, seleccionar LibreOffice real desde el Centro de Control y convertir los dos formatos. Verificar instalación y retirada de la raíz en una cuenta de cliente desechable. |
-| Windows amd64 | Compilación cruzada del servidor, lanzador y pruebas de red y HTTP. | Ejecutar con la cuenta virtual en NTFS, probar ACL y puntos de reanálisis, elección de LibreOffice desde el Centro de Control, puertos y regla del firewall. Completar renovación, cambio de IP, restauración, drenaje de procesos e instalación y retirada en los almacenes de usuario/equipo. |
-| Ubuntu | Compilación cruzada de servidor amd64 y arm64 y pruebas HTTP amd64. Sintaxis de los scripts de administración verificada. | Probar el servicio systemd y su cuenta en ext4, el paquete LibreOffice, cambio de puerto y DHCP, rollback, restauración y cancelación. Verificar confianza con `update-ca-certificates` y un navegador con almacén independiente. |
+La validación dirigida del 11 de diciembre de 2026 partió de `34aefbd` en `feature/postgresql`. Las correcciones de esta etapa quedaron en `029a6d2`. AIDEX conserva la versión 1.0.0. Las regresiones de captura, extracción, TLS y recorrido ACL pasaron con Go 1.27.5 en macOS. Se verificó de nuevo el SHA-256 del informe original de Astra, `296c069dae07eff68c762fc7bd079790ecece8db996316b8fa75122161a51c4a`.
+
+### AID-07 · Toolchain Go
+
+Se actualizó Go de 1.27.1 a 1.27.5, parche de mantenimiento del 8 de diciembre. Incorpora las correcciones de la rama 1.27 para los avisos del informe, incluidos GO-2026-6859 y GO-2026-6604. El flujo de compilación verifica la versión efectiva contra `.go-version`. [Historial oficial de Go](https://go.dev/doc/devel/release#go1.27.5)
+
+`govulncheck` 1.10.0, con una instantánea oficial del 11 de diciembre de 2026 a las 21:51 UTC, analizó las fuentes de los componentes de producción. Pasaron las compilaciones Go para macOS arm64, Windows amd64, Linux amd64 y Linux arm64. El análisis abarcó el servidor para los cuatro destinos, el lanzador de Windows, el selector de carpetas de macOS y Linux y el auxiliar ACL de macOS con CGO. En las fuentes y los nueve ejecutables de comprobación se registraron **0 avisos alcanzables y 0 avisos adicionales por símbolo o paquete**. Solo permaneció GO-2026-5932 a nivel de módulo en `golang.org/x/crypto` 0.57.0. El paquete afectado, `openpgp`, queda fuera del grafo de importaciones de producción. Pasó `go mod verify`. [GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932)
+
+**Estado y archivos.** Corrección verificada por análisis y compilación. Falta comprobar los ejecutables finales y las operaciones nativas de NTFS. Se actualizaron `.go-version`, `go.mod`, `.github/workflows/h7-installers.yml`, `scripts/build_installers.py`, `INSTALL.md`, `docs/COMPILAR-WINDOWS-DESDE-MACOS.md` y `documentacion/base-manuales/04-inventario-tecnico.md`.
+
+### AID-10 · Marcador de versión en Ubuntu
+
+El marcador se publica en `/var/lib/aidex-package/package-version`, dentro de un directorio de root con modo 0700. El código abre los directorios desde `/` usando descriptores, comprueba propiedad y permisos y rechaza enlaces. Escribe un archivo temporal exclusivo con modo 0600, lo sincroniza y lo publica de forma atómica. El marcador histórico se lee como la cuenta de servicio, con apertura sin seguimiento de enlaces y comprobación del tipo, propietario y número de enlaces. El script conserva el marcador legado y los datos. El DEB declara Python como dependencia previa para que el verificador esté disponible antes de desempaquetar. Las lecturas de la configuración para la comprobación previa y el estado del puerto también pasan por la cuenta del servicio. La desinstalación ordinaria conserva el marcador protegido y la instalación offline puede reinstalar la compilación actual aunque la versión de paquete siga siendo 1.0.0.
+
+**Pruebas.** Pasó la comprobación de la sintaxis de los scripts empaquetables tras resolver sus plantillas. Las pruebas no privilegiadas del marcador legado aceptaron un archivo regular de versión compatible, admitieron ausencia para instalación nueva y rechazaron una versión distinta, un FIFO y enlaces simbólicos y duros. El archivo testigo conservó contenido, identidad, propietario y modo. Se comprobó que un directorio antecesor sin las garantías de propiedad y permisos bloquea la publicación. La lectura previa de configuración aceptó un archivo regular y rechazó un enlace y un FIFO sin quedar bloqueada.
+
+**Estado y archivos.** Corrección aplicada. La secuencia con `dpkg`, systemd y permisos reales se recoge en la lista de Ubuntu. Se modificaron `packaging/ubuntu/{profile.sh,preinst,postinst,aidex-uninstall,install-offline.sh}`, `scripts/{check_production_packages,build_installers}.py` y la guía `docs/PRODUCCION.md`.
+
+### AID-11 · PostgreSQL integrado
+
+Windows pasa de PostgreSQL 18.6 a 18.7 con el ZIP x64 de EDB, compilación `18.7-4`. macOS arm64 y Ubuntu amd64/arm64 conservan la fuente oficial 18.7 ya fijada. PostgreSQL 18.7 corrige los avisos de la auditoría, incluido CVE-2026-116322. La misma versión mayor permite sustituir los binarios con el servicio detenido y conserva el clúster, configuración y credenciales. El aprovisionamiento mantiene escucha privada en loopback, autenticación SCRAM y privilegios restringidos para el rol de aplicación. La actualización del motor es local y conserva el flujo offline. [Avisos de PostgreSQL 18](https://www.postgresql.org/support/security/18/) · [Notas de PostgreSQL 18.7](https://www.postgresql.org/docs/release/18.7/)
+
+Se descargaron ambos archivos y se compararon sus bytes con los SHA-256 publicados. El ZIP de EDB coincidió con `c9bf7cec5fc3943bd89a3212db22d23394b1b14fa021432395bd1cbd05e77347`. El tarball oficial coincidió con `441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd`. La selección de Windows extrajo 1 593 archivos, incluida la extensión `unaccent`, y pasó la comprobación estática de importaciones PE amd64 con el runtime VC existente. Se compiló el runtime macOS 18.7 desde la fuente verificada. En un clúster descartable pasó `TestManagedPostgresLifecycleAndCrashRecovery`, que comprueba el rol restringido, la persistencia tras reinicio y la recuperación tras una parada abrupta. [Binarios y checksum de EDB](https://www.enterprisedb.com/download-postgresql-binaries) · [Fuente y checksums de PostgreSQL](https://ftp.postgresql.org/pub/source/v18.7/)
+
+**Estado y archivos.** Insumos y receta verificados. Queda pendiente verificar el clúster existente y la versión del servidor tras instalar. Las notas de PostgreSQL piden revisar los índices potencialmente afectados, incluidos los GIN, y reindexar donde corresponda. Se actualizaron `packaging/windows/postgresql.lock.json`, `.github/workflows/h7-installers.yml`, `packaging/THIRD-PARTY.md`, `docs/{H7,POSTGRESQL}.md` y el constructor de instaladores.
+
+### AID-21 · Dependencias de compilación web
+
+Vite pasó de 8.3.0 a 8.4.2. El lock actualiza PostCSS de 8.5.28 a 8.5.35, source-map-js de 1.2.1 a 1.3.0 y Rolldown de 1.2.10 a 1.4.0, con los binarios opcionales de plataforma correspondientes. Se mantuvieron las dependencias directas de producción, Tailwick y los componentes de interfaz. [Avisos de Vite](https://github.com/vitejs/vite/security/advisories) · [Aviso de source-map-js](https://github.com/advisories/GHSA-68fv-2mgg-jv7q)
+
+**Pruebas y estado.** `npm ci`, `npm audit --omit=dev` y `npm audit` terminaron correctamente. Cada auditoría reportó 0 avisos. Pasaron TypeScript y `vite build`. Los recursos embebidos se generaron sin mapas de fuentes. En Chrome pasó el caso dirigido de configuración, generación, reutilización y limpieza de vistas previas. Vite emitió el aviso de tamaño del bloque principal. La corrección quedó en `web/package.json` y `web/package-lock.json`.
+
+### AID-22 · Manifiesto de procedencia autenticado
+
+El constructor admite `--release-metadata`. Requiere una revisión Git limpia y una salida vacía, recompila los recursos web desde el lock y registra AIDEX, commit completo, plataforma, arquitectura, versiones de herramientas, inventarios y SHA-256 de cada instalador. El registro incluye las dependencias de Go/npm y el runtime de PostgreSQL. Windows incorpora el inventario PDF/OCR y Ubuntu registra las versiones de las herramientas con que se compiló su runtime. Para Ubuntu offline se puede registrar el archivo completo y comprobar que contiene el DEB exacto de esa compilación.
+
+La firma de publicación es Ed25519 separada, en el espacio de firmas OpenSSH `aidex-release`. El verificador exige una clave pública obtenida por un canal confiable y comprueba la firma, el commit, la versión, la plataforma, la arquitectura y el SHA-256 del archivo. La clave de publicación es independiente de las claves de licencia y de las CA TLS de cada instalación. La firma del manifiesto acredita procedencia e integridad por ese canal. **Windows comprueba la firma de código y macOS la firma y la notarización por vías independientes del manifiesto.** Los pasos comerciales permanecen pospuestos y pueden incorporarse antes de crear la firma final de publicación.
+
+**Pruebas y estado.** Se usaron archivos de prueba y claves efímeras. La verificación aceptó el archivo auténtico y rechazó un manifiesto alterado, otra clave, un commit distinto, otra arquitectura y bytes de paquete modificados. Un bundle sintético firmado pasó la verificación y el generador rechazó un DEB diferente y una entrada ajena al formato. Pasaron las ocho pruebas de manifiesto y plantillas, incluido el análisis de PowerShell 7.6.9 en macOS. Los instaladores comerciales y su evidencia siguen pendientes. Se actualizaron `scripts/{build_installers,release_manifest,ubuntu_postgresql,test_build_installers}.py`, `docs/{H7,PRODUCCION}.md` y el procedimiento de este documento.
+
+### AID-26 · PDF/OCR en Windows
+
+OpenSSL pasó de 3.6.4 a **3.5.10 LTS**. La rama 3.6 terminó su soporte el 1 de noviembre y la rama 3.5 corrige CVE-2026-35189 a partir de 3.5.9. Poppler pasó de 26.09.0 a 26.12.0, Tesseract de 5.5.3 a 5.5.5 y libpng de 1.6.58 a 1.6.59. Las versiones de Poppler y Tesseract incorporan correcciones de estabilidad y seguridad para entradas no confiables. libpng 1.6.59 corrige CVE-2026-46675. También se actualizaron libcurl 8.22.0 a 8.24.0, libarchive 3.8.9 a 3.8.11 y libexpat 2.8.4 a 2.11.0. [Ramas de OpenSSL](https://www.openssl-library.org/roadmap/) · [Avisos de OpenSSL 3.5](https://www.openssl-library.org/news/vulnerabilities-3.5/) · [Poppler](https://poppler.freedesktop.org/releases/) · [Tesseract 5.5.5](https://github.com/tesseract-ocr/tesseract/releases/tag/5.5.5) · [libpng](https://github.com/pnggroup/libpng/security/advisories/GHSA-qvg3-h654-xq3j) · [libcurl](https://curl.se/docs/vuln-8.24.0.html)
+
+ICU pasó de 78.3 a 79.1, krb5 de 1.22.2 a 1.22.3, lcms2 de 2.19.1 a 2.20, FreeType de 2.14.3 a 2.15.0, GLib de 2.90.0 a 2.90.2, HarfBuzz de 14.5.0 a 15.2.0, libjpeg-turbo de 3.2.0 a 3.2.1 y PCRE2 de 10.47 a 10.49. Cairo, libpsl y libxml2 cambiaron de compilación dentro de su misma versión. Los componentes transitivos de Brotli 1.2.1 forman parte del cierre requerido. Se mantuvo el runtime de Visual C++ y se conservan los tres idiomas `spa`, `eng` y `osd`. La receta sigue la ubicación de configuraciones elegida por conda-forge para Tesseract 5.5.5 y verifica también datos de idiomas, fuentes y Poppler.
+
+**Pruebas y estado.** Se cotejaron los SHA-256 de los 54 archivos descargados con el índice de conda-forge y se restauró el entorno fijado. La selección para redistribución verificó cada archivo contra los metadatos del prefijo. Pasó el cierre estático de PE amd64 de los cuatro programas PDF/OCR y 145 DLL seleccionadas. La ejecución y la identificación de las DLL cargadas quedan pendientes en Windows. Se actualizaron `packaging/windows/{ocr.lock.json,ocr-explicit.txt}`, `scripts/build_installers.py` y `docs/H7.md`.
+
+## Validaciones nativas pendientes de las cinco etapas
+
+En todas las plataformas, usar una instalación desechable, registrar commit, arquitectura, versiones efectivas e identidad del clúster, y conservar evidencias antes y después. Autenticar el instalador o bundle con la clave pública de publicación, comprobar Go 1.27.5 en los ejecutables entregados y cotejar PostgreSQL 18.7, la escucha loopback, `pg_hba.conf` con SCRAM, los permisos efectivos del rol de aplicación y una búsqueda con `unaccent`. Para actualización o reinstalación, comparar el identificador del clúster y la configuración y credenciales conservadas sin exponer secretos. Abrir una biblioteca preexistente y comparar la identidad y SHA-256 de documentos testigo. Revisar los índices GIN conforme a las notas de PostgreSQL y registrar cualquier mantenimiento que resulte necesario.
+
+### Windows amd64 y Ubuntu amd64/arm64
+
+Estos casos se repiten en ambas plataformas con sus cuentas reales de servicio.
+
+- **Publicación y recuperación** (AID-01, AID-04, AID-17, AID-18, AID-19). Interrumpir el proceso en fases identificadas de escritura, publicación, inspección y limpieza. Verificar colisión con contenido idéntico, rollback después de publicar, reintento con SQLSTATE `40001`, limpieza de la caché y conservación de una inspección válida y los documentos testigo.
+- **Respaldo y restauración** (AID-02, AID-03, AID-12, AID-16, AID-23, AID-24). Revocar la autoridad entre confirmación y reinicio, y verificar la restauración autorizada. Ejecutar ambos perfiles de inventario, incluido `AIDEX_TEST_LARGE_BACKUP=1`, y ZIP64. Comprobar raíces anidadas o equivalentes, diarios recuperados y correlación de solicitudes LAN, transferencia lenta, cancelación y plazos del proxy donde se use. Repetir el cálculo de espacio con volúmenes separados y cuotas reales.
+- **Autorización y sesiones** (AID-05, AID-08, AID-13, AID-15, AID-20, AID-25). Revisar ámbitos de auditoría y permisos de rutas, renovación offline, pausa y reanudación de trabajadores y restauración al caducar la tolerancia. Revalidar permisos al ejecutar una eliminación diferida y confirmar un plan nuevo tras importar órdenes históricas. Probar inactividad en Licencia y Respaldos con ambas pestañas abiertas y actividad real de teclado y puntero. Repetir archivado y restauración con una raíz vinculada y comprobar notificaciones, duplicados y vistas previas.
+- **Red y procesos** (AID-06, AID-09, AID-14). Convertir DOCX y XLSX con LibreOffice instalado en una ruta autorizada. Comprobar puerto, cambio de IP/DHCP, renovación TLS, restauración de configuración, cancelación y drenaje de los procesos externos. Instalar y retirar la raíz en un cliente de prueba, incluido un navegador con almacén propio.
+
+### Particularidades de Windows amd64
+
+- Ejecutar con la cuenta virtual `NT SERVICE\AIDEX`. Comprobar ACL heredadas en NTFS, raíces compartidas, puntos de reanálisis y alias nativos, publicación sin reemplazo y expulsión con un archivo de caché abierto. Revisar la regla de firewall y los almacenes de certificados de usuario y equipo. Instalar LibreOffice y seleccionarlo desde el Centro de Control.
+- Registrar versión, hash y ruta de carga de `pdfinfo.exe`, `pdftotext.exe`, `pdftoppm.exe`, `tesseract.exe` y sus módulos durante la ejecución. Comparar en particular `libcrypto`, `libssl`, `libpng`, Poppler, Leptonica y DLL de Visual C++ contra el inventario final. Separar las DLL de OCR de las del proceso `postgres.exe` al tomar evidencia. Usar PDF con texto y PDF escaneado, extracción, rasterización y OCR spa/eng con detección de orientación. Comprobar en un equipo limpio y en una reinstalación que conserva bases y rutas previas.
+
+### Particularidades de Ubuntu 24.04 amd64 y arm64
+
+- Ejecutar instalación limpia, reinstalación 1.0.0, actualización desde el marcador histórico, reanudación de configuración interrumpida, desinstalación y reinstalación con datos. En una VM y con archivos testigo desechables, verificar que root rechaza un marcador de identidad inválida o un antecesor con permisos inseguros y que un cambio de entrada durante la instalación queda rechazado o es irrelevante tras adoptar el marcador protegido. Comprobar contenido, propietario y modo del testigo, el marcador root 0700/0600 y el acceso restringido de `aidex`. Confirmar el estado de `aidex.service` y que la instalación offline funciona sin red en ambas arquitecturas.
+- En ext4, comprobar identidad de nacimiento, permisos de directorio y persistencia tras reinicio. Usar rutas equivalentes mediante los montajes admitidos y comprobar la confianza TLS con `update-ca-certificates` y un navegador con almacén independiente.
+
+### Particularidades de macOS arm64
+
+- Verificar el PKG y el servicio bajo `_aidex` con launchd. Probar sobre el paquete final la selección local de LibreOffice desde el Centro de Control, las vistas previas Word/Excel, ACL por descriptor y la instalación y retirada de la CA en una cuenta de cliente desechable. Registrar versiones de Poppler y Tesseract provistas por Homebrew y comprobar PDF/OCR local.
+
+## Generación y verificación de la publicación
+
+1. Preparar un checkout limpio del commit autorizado, el Go fijado, Node, Python y las herramientas nativas indicadas en [la receta de compilación](../H7.md). Restaurar el lock OCR en Windows y verificar las fuentes de PostgreSQL. Usar un directorio de salida nuevo por ejecución, fuera del checkout o dentro de `dist/`. Ejecutar la receta del destino con `--release-metadata --output /ruta/salida-nueva`. Para Ubuntu indicar `--ubuntu-arch amd64` o `arm64`. Conservar juntos cada instalador y su `release-manifest.json`. Si en una publicación posterior se firmara o notarizara el binario, el manifiesto debe registrar el SHA-256 de los bytes definitivos.
+2. Para entrega offline de Ubuntu, preparar el directorio mediante `prepare-offline.sh` en Ubuntu 24.04 de la arquitectura correspondiente. Desde ese directorio, archivar solo `Packages`, `SHA256SUMS`, `install.sh` y `repository/*.deb`. Registrar ese archivo antes de firmar. El comando coteja el DEB embebido con el SHA-256 del constructor.
+
+   ```sh
+   (cd /ruta/bundle-offline && tar -czf /ruta/AIDEX-1.0.0-Ubuntu-arm64-offline.tar.gz \
+     Packages SHA256SUMS install.sh repository/*.deb)
+   python3 scripts/release_manifest.py bundle \
+     --manifest release-manifest.json --output release-offline.json \
+     --deb aidex_1.0.0_arm64.deb /ruta/AIDEX-1.0.0-Ubuntu-arm64-offline.tar.gz
+   ```
+
+3. Firmar cada manifiesto definitivo en la estación de publicación. Crear la clave al iniciar el proceso de distribución con `ssh-keygen -t ed25519`, con frase de paso y en una ruta privada fuera de Git y de los medios de distribución. Custodiar la clave privada en esa estación. Entregar la clave pública o su huella `ssh-keygen -E sha256 -lf /ruta/aidex-publicacion.pub` mediante un canal institucional confiable. La clave, el commit esperado y la herramienta verificadora se obtienen de fuentes confiables antes de abrir el instalador.
+
+   ```sh
+   ssh-keygen -Y sign -f /ruta/privada/aidex-publicacion -n aidex-release release-manifest.json
+   ```
+
+4. En el equipo receptor, verificar con Python y OpenSSH en un directorio de acceso controlado. Para un bundle, pasar su manifiesto y firma y usar el nombre del archivo `.tar.gz` como artefacto. Tras verificarlo, extraerlo en un directorio nuevo de acceso controlado y ejecutar `sudo ./install.sh` en el equipo desconectado. La firma y el SHA-256 deben verificarse antes de abrir, extraer o ejecutar un artefacto.
+
+   ```sh
+   python3 scripts/release_manifest.py verify \
+     --manifest release-manifest.json --signature release-manifest.json.sig \
+     --public-key /ruta/confiable/aidex-publicacion.pub \
+     --version 1.0.0 --commit "$COMMIT_ESPERADO" --platform ubuntu --architecture arm64 \
+     aidex_1.0.0_arm64.deb
+   ```
